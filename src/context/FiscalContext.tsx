@@ -94,7 +94,7 @@ interface FiscalContextType {
     lastRunAt: string | null;
     lastMessage: string | null;
   };
-  runAutoTransmitNow: () => Promise<void>;
+  runAutoTransmitNow: (options?: { manual?: boolean }) => Promise<void>;
   clearAutoTransmitFailures: () => void;
 
   // Actions
@@ -348,7 +348,79 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   });
 
-  const [currentView, setCurrentView] = useState<string>('dashboard');
+  const VALID_VIEWS = [
+    'dashboard',
+    'vendas',
+    'notas',
+    'fechamento',
+    'apps',
+    'portal_contador',
+    'configuracoes',
+    'api_docs',
+    'produtos',
+    'clientes',
+  ];
+
+  const [currentView, setCurrentViewState] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const hashView = window.location.hash.replace(/^#\/?/, '').trim();
+      if (VALID_VIEWS.includes(hashView)) return hashView;
+      try {
+        const savedView = localStorage.getItem('tributoflow_current_view');
+        if (savedView && VALID_VIEWS.includes(savedView)) return savedView;
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return 'dashboard';
+  });
+
+  const setCurrentView = (view: string) => {
+    const nextView = VALID_VIEWS.includes(view) ? view : 'dashboard';
+    setCurrentViewState(nextView);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('tributoflow_current_view', nextView);
+      } catch {
+        // ignore storage errors
+      }
+      if (window.location.hash !== `#${nextView}`) {
+        try {
+          window.history.replaceState(null, '', `#${nextView}`);
+        } catch {
+          window.location.hash = nextView;
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem('tributoflow_current_view', currentView);
+    } catch {
+      // ignore storage errors
+    }
+    if (window.location.hash !== `#${currentView}`) {
+      try {
+        window.history.replaceState(null, '', `#${currentView}`);
+      } catch {
+        // ignore history errors
+      }
+    }
+  }, [currentView]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleHashChange = () => {
+      const hashView = window.location.hash.replace(/^#\/?/, '').trim();
+      if (VALID_VIEWS.includes(hashView)) {
+        setCurrentViewState(hashView);
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
   const [dateFilter, setDateFilter] = useState<DateFilter>(() => {
     const now = new Date();
     const year = now.getFullYear();
@@ -655,9 +727,11 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const updatePlatform = (platformId: PlatformId, config: Partial<PlatformConfig>) => {
-    setPlatforms(prev =>
-      prev.map(p => (p.id === platformId ? { ...p, ...config } : p))
-    );
+    setPlatforms(prev => {
+      const next = prev.map(p => (p.id === platformId ? { ...p, ...config } : p));
+      platformsRef.current = next;
+      return next;
+    });
   };
 
   const emitInvoice = (invoiceId: string) => {
@@ -1273,7 +1347,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     startDate?: string;
     endDate?: string;
   }): Promise<{ success: boolean; totalFetched: number; addedCount: number; error?: string }> => {
-    const kwPlatform = platforms.find(p => p.id === 'kiwify');
+    const kwPlatform = platformsRef.current.find(p => p.id === 'kiwify');
     const effClientId = override?.clientId?.trim() || kwPlatform?.clientId?.trim() || '';
     const effClientSecret = override?.clientSecret?.trim() || kiwifySecretMem.trim() || '';
     const effAccountId = override?.accountId?.trim() || kwPlatform?.accountId?.trim() || '';
@@ -1407,7 +1481,9 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
 
-        return nextSales.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        const sortedSales = nextSales.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        salesRef.current = sortedSales;
+        return sortedSales;
       });
 
       setInvoices(prevInvoices => {
@@ -1423,7 +1499,8 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const invId = `inv_kw_${item.externalId || item.reference}`;
           seenSaleIds.add(saleId);
           const existing = existingBySaleId.get(saleId);
-          const taxes = calculateTaxes(item.amount, company);
+          const activeComp = companyRef.current;
+          const taxes = calculateTaxes(item.amount, activeComp);
           const isRefundOrCancel =
             item.status === 'refunded' ||
             item.status === 'chargedback' ||
@@ -1513,7 +1590,9 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
 
-        return nextInvoices.sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
+        const sortedInvoices = nextInvoices.sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
+        invoicesRef.current = sortedInvoices;
+        return sortedInvoices;
       });
 
       updatePlatform('kiwify', {
@@ -1686,34 +1765,19 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       .sort((a, b) => (a.issuedAt || '').localeCompare(b.issuedAt || ''));
   };
 
-  const runAutoTransmitNow = async () => {
+  const runAutoTransmitNow = async (options?: { manual?: boolean }) => {
     if (autoQueueBusyRef.current) return;
-    const pendingCancels = getEligibleAutoCancelInvoices();
-    const initialQueue = companyRef.current.autoTransmitEnabled
-      ? getEligibleAutoInvoices(new Date())
-      : [];
+    const isManual = Boolean(options?.manual);
 
     if (!hasLoadedCert) {
+      const eligibleNow = getEligibleAutoInvoices(new Date()).length;
+      const cancelsNow = getEligibleAutoCancelInvoices().length;
       setAutoTransmitState(prev => ({
         ...prev,
-        eligibleCount: getEligibleAutoInvoices(new Date()).length,
-        eligibleCancelCount: pendingCancels.length,
-        lastMessage: 'Carregue seu Certificado A1 para iniciar a transmissão e cancelamento automático.',
-      }));
-      return;
-    }
-
-    setAutoTransmitState(prev => ({
-      ...prev,
-      eligibleCount: getEligibleAutoInvoices(new Date()).length,
-      eligibleCancelCount: pendingCancels.length,
-    }));
-
-    if (pendingCancels.length === 0 && initialQueue.length === 0) {
-      setAutoTransmitState(prev => ({
-        ...prev,
+        eligibleCount: eligibleNow,
+        eligibleCancelCount: cancelsNow,
         lastRunAt: new Date().toLocaleTimeString('pt-BR'),
-        lastMessage: 'Fila verificada: nenhuma nota pendente de emissão ou cancelamento no momento.',
+        lastMessage: 'Carregue seu Certificado A1 em Configurações Fiscais para iniciar a transmissão e cancelamento automático.',
       }));
       return;
     }
@@ -1723,12 +1787,78 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ...prev,
       isRunning: true,
       lastMessage:
-        pendingCancels.length > 0
-          ? `Processando ${pendingCancels.length} cancelamento(s) de estorno/reembolso na Sefin Nacional...`
-          : `Iniciando transmissão automática de ${initialQueue.length} nota(s) elegível(is)...`,
+        isManual && hasKiwifySecret
+          ? 'Consultando vendas e estornos recentes na Kiwify e verificando fila...'
+          : 'Verificando fila de notas elegíveis...',
     }));
 
+    let syncSummaryNote = '';
+
     try {
+      // On manual click, fetch recent Kiwify sales/refunds first so new approvals or refunds enter the queue immediately
+      if (isManual && hasKiwifySecret) {
+        const now = new Date();
+        const maxLookback = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        const defaultLookback = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+        const cutoffDt = parseLocalTimestamp(companyRef.current.autoTransmitStartDate);
+        const syncFrom =
+          cutoffDt && cutoffDt.getTime() >= maxLookback.getTime() && cutoffDt.getTime() <= now.getTime()
+            ? cutoffDt
+            : defaultLookback;
+
+        const syncRes = await syncKiwifySales({
+          startDate: getLocalIsoDay(syncFrom),
+          endDate: getLocalIsoDay(now),
+        });
+        // Allow React to flush state updates before evaluating the queue
+        await new Promise(resolve => setTimeout(resolve, 100));
+
+        if (syncRes.success) {
+          syncSummaryNote = ` (Kiwify conferida: ${syncRes.totalFetched} venda(s) recentes, ${syncRes.addedCount} nova(s))`;
+        } else if (syncRes.error) {
+          syncSummaryNote = ` (aviso Kiwify: ${syncRes.error})`;
+        }
+      }
+
+      const pendingCancels = getEligibleAutoCancelInvoices();
+      const initialQueue = companyRef.current.autoTransmitEnabled
+        ? getEligibleAutoInvoices(new Date())
+        : [];
+
+      setAutoTransmitState(prev => ({
+        ...prev,
+        eligibleCount: getEligibleAutoInvoices(new Date()).length,
+        eligibleCancelCount: pendingCancels.length,
+      }));
+
+      if (pendingCancels.length === 0 && initialQueue.length === 0) {
+        const kiwifyCfg = platformsRef.current.find(p => p.id === 'kiwify');
+        const failedTotal = autoFailedIdsRef.current.size + autoCancelFailedIdsRef.current.size;
+        const cutoffIso = companyRef.current.autoTransmitStartDate || getLocalIsoDay(new Date());
+        const nowTime = new Date().toLocaleTimeString('pt-BR');
+
+        let emptyMsg = `Fila verificada às ${nowTime}${syncSummaryNote}: nenhuma nota pendente a partir de ${cutoffIso} para emitir ou cancelar.`;
+        if (kiwifyCfg?.trigger === 'manual') {
+          emptyMsg = `Fila verificada às ${nowTime}: a Kiwify está em "Não emitir automaticamente". Altere a regra em Apps > Kiwify.`;
+        } else if (failedTotal > 0) {
+          emptyMsg = `Fila verificada às ${nowTime}${syncSummaryNote}: 0 novas elegíveis (${failedTotal} nota(s) com falha anterior — clique em "Reenfileirar Falhas").`;
+        }
+
+        setAutoTransmitState(prev => ({
+          ...prev,
+          lastRunAt: nowTime,
+          lastMessage: emptyMsg,
+        }));
+        return;
+      }
+
+      setAutoTransmitState(prev => ({
+        ...prev,
+        lastMessage:
+          pendingCancels.length > 0
+            ? `Processando ${pendingCancels.length} cancelamento(s) de estorno/reembolso na Sefin Nacional...`
+            : `Iniciando transmissão automática de ${initialQueue.length} nota(s) elegível(is)...`,
+      }));
       // 1. FIRST: Auto-cancel any emitted NFS-e whose sale was refunded, estornada, chargedback, or cancelled
       for (const invToCancel of pendingCancels) {
         const freshInv = invoicesRef.current.find(i => i.id === invToCancel.id);

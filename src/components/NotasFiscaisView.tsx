@@ -537,7 +537,7 @@ export const NotasFiscaisView: React.FC = () => {
                 {autoTransmitState.lastMessage && (
                   <>
                     <span className="text-slate-300 hidden md:inline">•</span>
-                    <span className="text-slate-500 truncate max-w-md">
+                    <span className="text-slate-600">
                       {autoTransmitState.isRunning && (
                         <Loader2 className="w-3 h-3 inline mr-1 animate-spin text-purple-600" />
                       )}
@@ -552,7 +552,7 @@ export const NotasFiscaisView: React.FC = () => {
                   <button
                     type="button"
                     onClick={clearAutoTransmitFailures}
-                    className="px-2.5 py-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold transition-colors"
+                    className="px-2.5 py-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold transition-colors cursor-pointer"
                   >
                     Reenfileirar Falhas
                   </button>
@@ -560,16 +560,16 @@ export const NotasFiscaisView: React.FC = () => {
                 {isAutoOn && (
                   <button
                     type="button"
-                    onClick={() => void runAutoTransmitNow()}
-                    disabled={autoTransmitState.isRunning || !hasLoadedCert}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 text-[11px] font-bold transition-colors disabled:opacity-50"
+                    onClick={() => void runAutoTransmitNow({ manual: true })}
+                    disabled={autoTransmitState.isRunning}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 text-[11px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     {autoTransmitState.isRunning ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
                     ) : (
                       <RefreshCw className="w-3 h-3" />
                     )}
-                    Verificar Fila Agora
+                    {autoTransmitState.isRunning ? 'Verificando fila...' : 'Verificar Fila Agora'}
                   </button>
                 )}
               </div>

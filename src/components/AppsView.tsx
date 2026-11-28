@@ -106,6 +106,8 @@ export const AppsView: React.FC = () => {
                         ? 'Na aprovação'
                         : platform.trigger === 'on_warranty_expired'
                         ? `Após garantia (${platform.warrantyDays}d)`
+                        : platform.trigger === 'on_created'
+                        ? 'Na geração da venda'
                         : 'Manual'}
                     </span>
                   </div>

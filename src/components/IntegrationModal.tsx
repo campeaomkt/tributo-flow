@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useFiscal } from '../context/FiscalContext';
 import { PlatformConfig, InvoiceModel, InvoiceTrigger } from '../types';
-import { X, Eye, EyeOff, Copy, Check, Info, ShieldCheck, Zap, RefreshCw, Loader2, AlertTriangle } from 'lucide-react';
+import { X, Eye, EyeOff, Copy, Check, Info } from 'lucide-react';
 
 interface IntegrationModalProps {
   platform: PlatformConfig;
@@ -11,9 +11,6 @@ interface IntegrationModalProps {
 export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, onClose }) => {
   const {
     updatePlatform,
-    processKiwifyWebhook,
-    syncKiwifySales,
-    isSyncingKiwify,
     kiwifyServerConfigured,
     kiwifySecretValue,
     setKiwifySecretMem,
@@ -36,87 +33,11 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
   const [warrantyDays, setWarrantyDays] = useState(platform.warrantyDays || 7);
 
   const [copiedWebhook, setCopiedWebhook] = useState(false);
-  const [isSaved, setIsSaved] = useState(false);
-  const [isTestingEndpoint, setIsTestingEndpoint] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; status: number; message: string } | null>(null);
-  const [syncResult, setSyncResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const [pastedJson, setPastedJson] = useState('');
-  const [showPasteBox, setShowPasteBox] = useState(false);
-  const [pasteFeedback, setPasteFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Compute live absolute webhook URL so external platforms like Kiwify can reach the applet
   const liveWebhookUrl = typeof window !== 'undefined'
     ? `${window.location.origin}/api/webhooks/${platform.id}`
     : platform.webhookUrl;
-
-  const handleTestWebhook = async () => {
-    setIsTestingEndpoint(true);
-    setTestResult(null);
-    try {
-      const res = await fetch(liveWebhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          test: true,
-          event: 'order_approved',
-          order: { order_ref: 'PING-TEST' }
-        })
-      });
-      if (res.ok) {
-        setTestResult({
-          ok: true,
-          status: res.status,
-          message: 'Endpoint ativo e respondendo com HTTP 200 OK! A Kiwify conseguirá entregar os webhooks sem erro.'
-        });
-      } else {
-        setTestResult({
-          ok: false,
-          status: res.status,
-          message: `O endpoint retornou HTTP ${res.status}. Na Vercel, certifique-se de que os novos arquivos /api/webhooks/kiwify.ts e vercel.json foram implantados.`
-        });
-      }
-    } catch (err: any) {
-      setTestResult({
-        ok: false,
-        status: 0,
-        message: `Não foi possível alcançar ${liveWebhookUrl}: ${err.message}`
-      });
-    } finally {
-      setIsTestingEndpoint(false);
-    }
-  };
-
-  const handleRealKiwifySync = async () => {
-    setSyncResult(null);
-    if (clientSecret.trim()) {
-      setKiwifySecretMem(clientSecret.trim());
-    }
-    updatePlatform(platform.id, {
-      enabled: true,
-      clientId,
-      accountId,
-      integrationStartDate: startDate,
-      warrantyDays: Number(warrantyDays),
-    });
-    const res = await syncKiwifySales({
-      clientId: clientId.trim() || undefined,
-      clientSecret: clientSecret.trim() || undefined,
-      accountId: accountId.trim() || undefined,
-      startDate,
-    });
-    if (res.success) {
-      setEnabled(true);
-      setSyncResult({
-        ok: true,
-        message: `Conexão real com a API da Kiwify concluída! ${res.totalFetched} vendas reais encontradas desde ${startDate} (${res.addedCount} novas importadas).`,
-      });
-    } else {
-      setSyncResult({
-        ok: false,
-        message: res.error || 'Falha ao consultar vendas reais na API da Kiwify.',
-      });
-    }
-  };
 
   const handleCopyWebhook = () => {
     navigator.clipboard.writeText(liveWebhookUrl);
@@ -124,7 +45,7 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
     setTimeout(() => setCopiedWebhook(false), 2000);
   };
 
-  const handleSave = async () => {
+  const handleSave = () => {
     if (platform.id === 'kiwify' && clientSecret.trim()) {
       setKiwifySecretMem(clientSecret.trim());
     }
@@ -135,38 +56,28 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
       trigger,
       sendEmailToCustomer: sendEmail,
       cancelOnRefund,
-      clientId,
+      clientId: clientId.trim(),
       clientSecret: '',
-      accountId,
+      accountId: accountId.trim(),
       includeInterestInValue: includeInterest,
-      notificationEmail: email,
+      notificationEmail: email.trim(),
       integrationStartDate: startDate,
       warrantyDays: Number(warrantyDays),
     });
 
-    if (platform.id === 'kiwify' && (clientSecret.trim() || kiwifyServerConfigured)) {
-      await syncKiwifySales({
-        clientId: clientId.trim() || undefined,
-        clientSecret: clientSecret.trim() || undefined,
-        accountId: accountId.trim() || undefined,
-        startDate,
-      });
-    }
-
-    setIsSaved(true);
-    setTimeout(() => {
-      setIsSaved(false);
-      onClose();
-    }, 600);
+    onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div 
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
         className="bg-white rounded-2xl shadow-2xl w-full max-w-xl my-8 overflow-hidden border border-slate-200 flex flex-col max-h-[90vh]"
         onClick={e => e.stopPropagation()}
       >
-        {/* Header matching screenshot 2 */}
+        {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center font-bold text-sm">
@@ -178,6 +89,7 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
           >
@@ -279,7 +191,7 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
             </label>
           </div>
 
-          {/* Instructions Box matching screenshot 2 */}
+          {/* Instructions Box */}
           <div className="p-4 rounded-xl bg-[#e6f4fe] border border-[#bae6fd] text-slate-700 space-y-2 text-xs">
             <p className="font-semibold text-sky-950">
               Para habilitar a integração com a {platform.name}, siga os passos abaixo:
@@ -293,7 +205,7 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
             </ol>
           </div>
 
-          {/* Parameters Section matching screenshot 3 */}
+          {/* Parameters Section */}
           <div className="pt-2 border-t border-slate-100 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-slate-800 text-sm">Parâmetros</h3>
@@ -448,139 +360,11 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
                   <span>{copiedWebhook ? 'Copiado!' : 'Copiar'}</span>
                 </button>
               </div>
-
-              {/* Action Buttons: Sync Real Kiwify API & Test Webhook */}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {platform.id === 'kiwify' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleRealKiwifySync}
-                      disabled={isSyncingKiwify}
-                      className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs disabled:opacity-60"
-                    >
-                      {isSyncingKiwify ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {isSyncingKiwify
-                          ? 'Buscando vendas reais na Kiwify...'
-                          : 'Sincronizar Vendas Reais da API Kiwify'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowPasteBox(!showPasteBox)}
-                      className="px-3 py-2 rounded-lg border border-purple-300 bg-purple-50 hover:bg-purple-100 text-purple-900 text-xs font-semibold flex items-center gap-1.5"
-                    >
-                      <span>{showPasteBox ? 'Fechar Importador' : 'Colar JSON de Webhook'}</span>
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleTestWebhook}
-                  disabled={isTestingEndpoint}
-                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <Zap className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{isTestingEndpoint ? 'Testando Endpoint...' : 'Testar Endpoint Webhook'}</span>
-                </button>
-              </div>
-
-              {syncResult && (
-                <div
-                  className={`p-3 rounded-lg text-xs leading-relaxed border flex items-start gap-2 ${
-                    syncResult.ok
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-rose-50 border-rose-200 text-rose-900'
-                  }`}
-                >
-                  {syncResult.ok ? (
-                    <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  )}
-                  <span className="font-semibold">{syncResult.message}</span>
-                </div>
-              )}
-
-              {/* Manual JSON Payload Importer */}
-              {showPasteBox && (
-                <div className="p-3.5 rounded-xl bg-purple-50/70 border border-purple-200 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-purple-950 text-xs">
-                      Colar JSON de qualquer webhook da Kiwify (ex: botão "Detalhes" no log):
-                    </span>
-                    <span className="text-[10px] text-purple-700">Formato JSON nativo</span>
-                  </div>
-                  <textarea
-                    rows={4}
-                    value={pastedJson}
-                    onChange={e => setPastedJson(e.target.value)}
-                    placeholder='Cole aqui o JSON da requisição da Kiwify, ex: {"order": {"order_ref": "N2RK3OI", "order_status": "paid", ...}}'
-                    className="w-full p-2 rounded-lg border border-purple-200 bg-white font-mono text-[11px] text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-600"
-                  />
-                  <div className="flex items-center justify-between gap-2">
-                    {pasteFeedback && (
-                      <span
-                        className={`text-[11px] font-semibold ${
-                          pasteFeedback.ok ? 'text-emerald-700' : 'text-rose-700'
-                        }`}
-                      >
-                        {pasteFeedback.message}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          const parsed = JSON.parse(pastedJson);
-                          processKiwifyWebhook(parsed);
-                          setEnabled(true);
-                          setPasteFeedback({ ok: true, message: '✓ Venda real processada e adicionada na fila fiscal!' });
-                          setPastedJson('');
-                          setTimeout(() => setPasteFeedback(null), 4000);
-                        } catch (err: any) {
-                          setPasteFeedback({ ok: false, message: `JSON inválido: ${err.message}` });
-                        }
-                      }}
-                      disabled={!pastedJson.trim()}
-                      className="px-4 py-1.5 rounded-lg bg-[#2c0853] hover:bg-[#3d0b72] text-white text-xs font-bold disabled:opacity-50 ml-auto"
-                    >
-                      Processar Venda Real
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Test Result Feedback */}
-              {testResult && (
-                <div
-                  className={`p-3 rounded-lg text-xs leading-relaxed border flex items-start gap-2.5 ${
-                    testResult.ok
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-amber-50 border-amber-200 text-amber-900'
-                  }`}
-                >
-                  <div className="mt-0.5 shrink-0">
-                    {testResult.ok ? '✅' : '⚠️'}
-                  </div>
-                  <div>
-                    <p className="font-bold">{testResult.ok ? 'Status 200 OK - Sucesso!' : `Aviso: Resposta HTTP ${testResult.status}`}</p>
-                    <p className="mt-0.5">{testResult.message}</p>
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         </div>
 
-        {/* Footer Buttons matching screenshot 2 & 3 */}
+        {/* Footer Buttons */}
         <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-3 bg-slate-50">
           <button
             type="button"
@@ -592,9 +376,9 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
           <button
             type="button"
             onClick={handleSave}
-            className="px-6 py-2 rounded-full bg-[#2c0853] hover:bg-[#3d0b72] text-white font-semibold text-xs shadow-sm shadow-purple-950/20 transition-all"
+            className="px-6 py-2 rounded-full bg-[#2c0853] hover:bg-[#3d0b72] text-white font-semibold text-xs shadow-sm shadow-purple-950/20 transition-all cursor-pointer"
           >
-            {isSaved ? 'Salvo com sucesso!' : 'Salvar'}
+            Salvar
           </button>
         </div>
       </div>
