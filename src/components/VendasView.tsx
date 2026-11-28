@@ -3,18 +3,15 @@ import { useFiscal } from '../context/FiscalContext';
 import { 
   ShoppingCart, 
   Search, 
-  CheckCircle, 
-  Clock, 
-  RotateCcw, 
-  FileText, 
-  Zap,
-  ArrowRight,
   RefreshCw,
   Check,
   Edit3,
   AlertTriangle,
   Settings2,
-  Loader2
+  Loader2,
+  Globe,
+  BookOpen,
+  Video
 } from 'lucide-react';
 import { EditSaleModal } from './EditSaleModal';
 import { Sale } from '../types';
@@ -27,21 +24,27 @@ export const VendasView: React.FC = () => {
     setSelectedInvoiceForDanfe,
     setSelectedPlatformForModal,
     simulateRefund, 
-    setIsSimulatorOpen,
     syncKiwifySales,
     isSyncingKiwify,
     hasKiwifySecret,
     kiwifyServerConfigured,
     kiwifySyncError,
+    syncHotmartSales,
+    isSyncingHotmart,
+    hasHotmartSecret,
+    hotmartServerConfigured,
+    hotmartSyncError,
+    getProductFiscalCategory,
   } = useFiscal();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'approved' | 'refunded'>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const PAGE_SIZE = 50;
-  const [syncToast, setSyncToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [syncToast, setSyncToast] = useState<{ type: 'success' | 'error'; message: string; platform?: 'kiwify' | 'hotmart' } | null>(null);
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
 
   const kiwifyPlatform = platforms.find(p => p.id === 'kiwify') || null;
+  const hotmartPlatform = platforms.find(p => p.id === 'hotmart') || null;
 
   const handleSyncKiwify = async () => {
     setSyncToast(null);
@@ -50,13 +53,35 @@ export const VendasView: React.FC = () => {
       setCurrentPage(1);
       setSyncToast({
         type: 'success',
+        platform: 'kiwify',
         message: `Sincronização real com a API da Kiwify concluída! ${res.totalFetched} vendas reais carregadas (${res.addedCount} novas).`,
       });
       setTimeout(() => setSyncToast(null), 6000);
     } else {
       setSyncToast({
         type: 'error',
+        platform: 'kiwify',
         message: res.error || 'Erro ao buscar vendas reais da Kiwify.',
+      });
+    }
+  };
+
+  const handleSyncHotmart = async () => {
+    setSyncToast(null);
+    const res = await syncHotmartSales();
+    if (res.success) {
+      setCurrentPage(1);
+      setSyncToast({
+        type: 'success',
+        platform: 'hotmart',
+        message: `Sincronização real com a API da Hotmart concluída! ${res.totalFetched} vendas carregadas (${res.addedCount} novas), com câmbio automático para BRL.`,
+      });
+      setTimeout(() => setSyncToast(null), 6000);
+    } else {
+      setSyncToast({
+        type: 'error',
+        platform: 'hotmart',
+        message: res.error || 'Erro ao buscar vendas reais da Hotmart.',
       });
     }
   };
@@ -75,6 +100,7 @@ export const VendasView: React.FC = () => {
   const totalPages = Math.max(1, Math.ceil(filteredSales.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
   const paginatedSales = filteredSales.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const activeError = syncToast?.type === 'error' ? syncToast.message : kiwifySyncError || hotmartSyncError;
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
@@ -83,14 +109,14 @@ export const VendasView: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-800 tracking-tight">Transações & Vendas</h1>
           <p className="text-xs text-slate-500">
-            Monitoramento de todos os checkouts integrados (Kiwify, Hotmart, etc.) e status de emissão fiscal
+            Monitoramento de checkouts nacionais e internacionais (Kiwify + Hotmart USD/EUR/BRL)
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleSyncKiwify}
             disabled={isSyncingKiwify}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-60"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-60 cursor-pointer"
             title="Buscar vendas reais diretamente na API oficial da Kiwify"
           >
             {isSyncingKiwify ? (
@@ -98,22 +124,46 @@ export const VendasView: React.FC = () => {
             ) : (
               <RefreshCw className="w-3.5 h-3.5" />
             )}
-            <span>{isSyncingKiwify ? 'Sincronizando Kiwify...' : 'Sincronizar Kiwify (API Real)'}</span>
+            <span>{isSyncingKiwify ? 'Sincronizando Kiwify...' : 'Sincronizar Kiwify'}</span>
           </button>
+
+          <button
+            onClick={handleSyncHotmart}
+            disabled={isSyncingHotmart}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-60 cursor-pointer"
+            title="Buscar vendas reais (USD / BRL) diretamente na API oficial da Hotmart"
+          >
+            {isSyncingHotmart ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Globe className="w-3.5 h-3.5" />
+            )}
+            <span>{isSyncingHotmart ? 'Sincronizando Hotmart...' : 'Sincronizar Hotmart'}</span>
+          </button>
+
+          {hotmartPlatform && (
+            <button
+              onClick={() => setSelectedPlatformForModal(hotmartPlatform)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-900 text-xs font-semibold shadow-xs cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-orange-700" />
+              <span>Hotmart</span>
+            </button>
+          )}
           {kiwifyPlatform && (
             <button
               onClick={() => setSelectedPlatformForModal(kiwifyPlatform)}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-xs"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-xs cursor-pointer"
             >
               <Settings2 className="w-3.5 h-3.5 text-purple-700" />
-              <span>Credenciais Kiwify</span>
+              <span>Kiwify</span>
             </button>
           )}
         </div>
       </div>
 
       {/* Sync toast / API error */}
-      {(syncToast || kiwifySyncError) && (
+      {(syncToast || activeError) && (
         <div
           className={`p-3.5 rounded-xl border text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             syncToast?.type === 'success'
@@ -127,30 +177,32 @@ export const VendasView: React.FC = () => {
             ) : (
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             )}
-            <span>{syncToast?.message || kiwifySyncError}</span>
+            <span>{syncToast?.message || activeError}</span>
           </div>
-          {syncToast?.type !== 'success' && kiwifyPlatform && (
+          {syncToast?.type !== 'success' && (
             <button
-              onClick={() => setSelectedPlatformForModal(kiwifyPlatform)}
+              onClick={() => {
+                if (syncToast?.platform === 'hotmart' && hotmartPlatform) {
+                  setSelectedPlatformForModal(hotmartPlatform);
+                } else if (kiwifyPlatform) {
+                  setSelectedPlatformForModal(kiwifyPlatform);
+                }
+              }}
               className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold shrink-0"
             >
-              Informar Client Secret Kiwify
+              Configurar Credenciais
             </button>
           )}
         </div>
       )}
 
-      {/* Kiwify Live Sync Banner */}
+      {/* Live Sync Banner */}
       <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-900 via-teal-950 to-slate-900 text-white flex flex-col md:flex-row items-start md:items-center justify-between gap-4 text-xs border border-emerald-800/40">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
-            <span className={`w-2.5 h-2.5 rounded-full ${hasKiwifySecret ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
+            <span className={`w-2.5 h-2.5 rounded-full ${hasKiwifySecret || hasHotmartSecret ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
             <span className="font-bold text-sm text-emerald-200">
-              {kiwifyServerConfigured
-                ? 'API Oficial Kiwify Conectada (Servidor Vercel)'
-                : hasKiwifySecret
-                ? 'API Oficial Kiwify Ativa na Sessão'
-                : 'Conecte sua API Key Real da Kiwify'}
+              Conexões Ativas: Kiwify ({kiwifyServerConfigured || hasKiwifySecret ? 'Conectada' : 'Pendente'}) • Hotmart ({hotmartServerConfigured || hasHotmartSecret ? 'Conectada' : 'Pronta p/ credenciais'})
             </span>
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold text-[10px] border border-emerald-500/30">
               {sales.length} {sales.length === 1 ? 'Venda Real' : 'Vendas Reais'}
@@ -158,13 +210,13 @@ export const VendasView: React.FC = () => {
           </div>
           <p className="text-slate-300 text-[11px] mt-1">
             Total Faturado Real: <strong className="text-white">R$ {sales.reduce((acc, s) => acc + s.amount, 0).toFixed(2).replace('.', ',')}</strong>
+            {' • '}Internacionais: <strong className="text-sky-300">{sales.filter(s => s.isInternational || s.customer?.isInternational).length}</strong>
             {' • '}Última venda: <strong>{sales.length > 0 ? `${sales[0].createdAt.slice(0, 16)} (${sales[0].externalSaleId})` : 'Nenhuma sincronizada ainda'}</strong>
-            {kiwifyPlatform?.lastSync ? ` • Última sinc.: ${kiwifyPlatform.lastSync}` : ''}
           </p>
         </div>
         <div className="text-right shrink-0">
-          <span className="text-[10px] text-emerald-300 uppercase block font-semibold">Fonte de Dados</span>
-          <span className="font-mono text-[11px] text-white font-bold">public-api.kiwify.com/v1/sales</span>
+          <span className="text-[10px] text-emerald-300 uppercase block font-semibold">APIs Oficiais</span>
+          <span className="font-mono text-[11px] text-white font-bold">Kiwify v1 + Hotmart Developers v1</span>
         </div>
       </div>
 
@@ -253,6 +305,9 @@ export const VendasView: React.FC = () => {
               )}
               {paginatedSales.map(sale => {
                 const linkedInvoice = invoices.find(i => i.id === sale.invoiceId);
+                const prodCategory = sale.productCategory || getProductFiscalCategory(sale.productName, sale.productId);
+                const isEbook = prodCategory === 'EBOOK';
+                const isIntl = Boolean(sale.isInternational || sale.customer?.isInternational);
 
                 return (
                   <tr key={sale.id} className="hover:bg-slate-50/70 transition-colors">
@@ -264,21 +319,54 @@ export const VendasView: React.FC = () => {
                     </td>
                     <td className="px-4 py-3">
                       <p className="font-semibold text-slate-800">{sale.customer.name}</p>
-                      <p className="text-[10px] text-slate-400 font-mono">{sale.customer.document}</p>
+                      <p className="text-[10px] text-slate-400 font-mono">
+                        {isIntl
+                          ? `🌎 ${sale.customer.country || 'EX'} ${sale.customer.document ? `• ${sale.customer.document}` : '• Exterior'}`
+                          : sale.customer.document || 'Sem documento'}
+                      </p>
                     </td>
-                    <td className="px-4 py-3 text-slate-700 max-w-xs truncate">
-                      {sale.productName}
+                    <td className="px-4 py-3 text-slate-700 max-w-xs">
+                      <p className="truncate font-medium" title={sale.productName}>{sale.productName}</p>
+                      <div className="flex items-center gap-1 mt-0.5">
+                        <span
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                            isEbook
+                              ? 'bg-sky-50 text-sky-800 border-sky-200'
+                              : 'bg-purple-50 text-purple-800 border-purple-200'
+                          }`}
+                        >
+                          {isEbook ? <BookOpen className="w-2.5 h-2.5" /> : <Video className="w-2.5 h-2.5" />}
+                          {isEbook ? 'E-book • NF-e 55' : 'Curso • NFS-e'}
+                        </span>
+                        {isIntl && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            <Globe className="w-2.5 h-2.5" />
+                            Exportação
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 uppercase">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                          sale.platform === 'hotmart'
+                            ? 'bg-orange-100 text-orange-800'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
                         {sale.platform}
                       </span>
                     </td>
                     <td className="px-4 py-3 text-slate-600 font-medium">
                       {sale.paymentMethod}
                     </td>
-                    <td className="px-4 py-3 text-right font-extrabold text-slate-900">
-                      R$ {sale.amount.toFixed(2)}
+                    <td className="px-4 py-3 text-right">
+                      <p className="font-extrabold text-slate-900">R$ {sale.amount.toFixed(2)}</p>
+                      {sale.originalCurrency && sale.originalCurrency !== 'BRL' && sale.originalAmount !== undefined && (
+                        <p className="text-[10px] font-mono text-indigo-700 font-semibold">
+                          {sale.originalCurrency} {sale.originalAmount.toFixed(2)}
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-center">
                       <span

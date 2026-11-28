@@ -38,6 +38,7 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
     setInMemoryCertificate,
     clearInMemoryCertificate,
     testSefinMtls,
+    testSefazNfeStatus,
   } = useFiscal();
 
   const [taxRegime, setTaxRegime] = useState<TaxRegime>(company.taxRegime);
@@ -54,6 +55,7 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
   const [corporateName, setCorporateName] = useState(company.corporateName);
   const [cnpj, setCnpj] = useState(company.cnpj);
   const [municipalRegistration, setMunicipalRegistration] = useState(company.municipalRegistration || '1618');
+  const [stateRegistration, setStateRegistration] = useState(company.stateRegistration || '264108787');
   const [accountantName, setAccountantName] = useState(company.accountantName);
   const [accountantEmail, setAccountantEmail] = useState(company.accountantEmail);
   const [municipalProvider, setMunicipalProvider] = useState<MunicipalProvider>(company.municipalProvider || 'PADRAO_NACIONAL');
@@ -73,6 +75,32 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
   const [ibsCbsCst, setIbsCbsCst] = useState(company.ibsCbsCst || '000');
   const [ibsCbsClassTrib, setIbsCbsClassTrib] = useState(company.ibsCbsClassTrib || '000001');
 
+  // NFS-e Internacional (Exportação de Serviço — Diego Neves)
+  const [nfseExportIbsCbsCst, setNfseExportIbsCbsCst] = useState(company.nfseExportIbsCbsCst || '410');
+  const [nfseExportIbsCbsClassTrib, setNfseExportIbsCbsClassTrib] = useState(company.nfseExportIbsCbsClassTrib || '410004');
+  const [nfseExportIndOp, setNfseExportIndOp] = useState(company.nfseExportIbsCbsIndOp || '100302');
+
+  // NF-e Modelo 55 (E-book SEFAZ-SC / SVRS — Diego Neves)
+  const [nfeSeries, setNfeSeries] = useState(company.nfeSeries || '2');
+  const [nextNfeNumber, setNextNfeNumber] = useState(String(company.nextNfeNumber || 1));
+  const [nfeEbookNcm, setNfeEbookNcm] = useState(company.nfeEbookNcm || '49019900');
+  const [nfeEbookCsosn, setNfeEbookCsosn] = useState(company.nfeEbookCsosn || '300');
+  const [nfeEbookBeneficioFiscal, setNfeEbookBeneficioFiscal] = useState(company.nfeEbookBeneficioFiscal || 'SC800001');
+  const [nfeEbookCfopInterno, setNfeEbookCfopInterno] = useState(company.nfeEbookCfopInterno || '5101');
+  const [nfeEbookCfopInterNaoContrib, setNfeEbookCfopInterNaoContrib] = useState(company.nfeEbookCfopInterNaoContrib || '6107');
+  const [nfeEbookCfopInterContrib, setNfeEbookCfopInterContrib] = useState(company.nfeEbookCfopInterContrib || '6101');
+  const [nfeEbookCfopExportacao, setNfeEbookCfopExportacao] = useState(company.nfeEbookCfopExportacao || '7101');
+  const [nfeEbookCstPisCofinsNacional, setNfeEbookCstPisCofinsNacional] = useState(company.nfeEbookCstPisCofinsNacional || '49');
+  const [nfeEbookCstPisCofinsExport, setNfeEbookCstPisCofinsExport] = useState(company.nfeEbookCstPisCofinsExport || '08');
+  const [nfeEbookCstIpi, setNfeEbookCstIpi] = useState(company.nfeEbookCstIpi || '54');
+  const [nfeEbookEnqIpi, setNfeEbookEnqIpi] = useState(company.nfeEbookEnqIpi || '001');
+  const [nfeEbookIbsCbsCst, setNfeEbookIbsCbsCst] = useState(company.nfeEbookIbsCbsCst || '410');
+  const [nfeEbookIbsCbsClassTrib, setNfeEbookIbsCbsClassTrib] = useState(company.nfeEbookIbsCbsClassTrib || '410004');
+  const [nfeEbookInfoAdicional, setNfeEbookInfoAdicional] = useState(
+    company.nfeEbookInfoAdicional ||
+      'Documento emitido por ME ou EPP optante pelo Simples Nacional - Não gera direito a crédito fiscal de ICMS, de ISS e de IPI. Imunidade tributária sobre ebook conforme art. 150, VI, d, da CF/88 - Súmula Vinculante 57. Quando exportação, sem incidência de PIS conforme artigo 5º da Lei nº 10.637 de 2002, e sem incidência da COFINS conforme artigo 6º da Lei nº 10.833, de 2003.'
+  );
+
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   const [certPassword, setCertPassword] = useState('');
@@ -84,6 +112,13 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
   const [certFeedback, setCertFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isTestingMtls, setIsTestingMtls] = useState(false);
   const [mtlsResult, setMtlsResult] = useState<SefinConnectionTestResult | null>(null);
+  const [isTestingSefazNfe, setIsTestingSefazNfe] = useState(false);
+  const [sefazNfeTestResult, setSefazNfeTestResult] = useState<{
+    success: boolean;
+    message: string;
+    endpointUrl?: string;
+    cStat?: string;
+  } | null>(null);
 
   const handleTestMtlsConnection = async () => {
     setIsTestingMtls(true);
@@ -98,6 +133,27 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
       });
     } finally {
       setIsTestingMtls(false);
+    }
+  };
+
+  const handleTestSefazNfe = async () => {
+    setIsTestingSefazNfe(true);
+    setSefazNfeTestResult(null);
+    try {
+      const res = await testSefazNfeStatus(fiscalEnvironment);
+      setSefazNfeTestResult({
+        success: res.success,
+        message: res.message,
+        endpointUrl: res.endpointUrl,
+        cStat: res.cStat,
+      });
+    } catch (err: any) {
+      setSefazNfeTestResult({
+        success: false,
+        message: err?.message || 'Erro ao consultar status da SEFAZ-SC (SVRS).',
+      });
+    } finally {
+      setIsTestingSefazNfe(false);
     }
   };
 
@@ -252,6 +308,7 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
       corporateName,
       cnpj,
       municipalRegistration,
+      stateRegistration: stateRegistration.replace(/\D/g, '') || '264108787',
       accountantName,
       accountantEmail,
       municipalProvider,
@@ -266,6 +323,25 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
       ibsCbsIndDest: ibsCbsIndDest.replace(/\D/g, '').slice(0, 1) || '0',
       ibsCbsCst: ibsCbsCst.replace(/\D/g, '').slice(0, 3) || '000',
       ibsCbsClassTrib: ibsCbsClassTrib.replace(/\D/g, '').slice(0, 6) || '000001',
+      nfseExportIbsCbsCst: nfseExportIbsCbsCst.replace(/\D/g, '').slice(0, 3) || '410',
+      nfseExportIbsCbsClassTrib: nfseExportIbsCbsClassTrib.replace(/\D/g, '').slice(0, 6) || '410004',
+      nfseExportIbsCbsIndOp: nfseExportIndOp.replace(/\D/g, '').slice(0, 6) || '100302',
+      nfeSeries: nfeSeries.replace(/\D/g, '') || '2',
+      nextNfeNumber: Math.max(1, parseInt(nextNfeNumber.replace(/\D/g, ''), 10) || 1),
+      nfeEbookNcm: nfeEbookNcm.replace(/\D/g, '').slice(0, 8) || '49019900',
+      nfeEbookCsosn: nfeEbookCsosn.replace(/\D/g, '').slice(0, 3) || '300',
+      nfeEbookBeneficioFiscal: nfeEbookBeneficioFiscal.trim().toUpperCase() || 'SC800001',
+      nfeEbookCfopInterno: nfeEbookCfopInterno.replace(/\D/g, '').slice(0, 4) || '5101',
+      nfeEbookCfopInterNaoContrib: nfeEbookCfopInterNaoContrib.replace(/\D/g, '').slice(0, 4) || '6107',
+      nfeEbookCfopInterContrib: nfeEbookCfopInterContrib.replace(/\D/g, '').slice(0, 4) || '6101',
+      nfeEbookCfopExportacao: nfeEbookCfopExportacao.replace(/\D/g, '').slice(0, 4) || '7101',
+      nfeEbookCstPisCofinsNacional: nfeEbookCstPisCofinsNacional.replace(/\D/g, '').slice(0, 2) || '49',
+      nfeEbookCstPisCofinsExport: nfeEbookCstPisCofinsExport.replace(/\D/g, '').slice(0, 2) || '08',
+      nfeEbookCstIpi: nfeEbookCstIpi.replace(/\D/g, '').slice(0, 2) || '54',
+      nfeEbookEnqIpi: nfeEbookEnqIpi.replace(/\D/g, '').slice(0, 3) || '001',
+      nfeEbookIbsCbsCst: nfeEbookIbsCbsCst.replace(/\D/g, '').slice(0, 3) || '410',
+      nfeEbookIbsCbsClassTrib: nfeEbookIbsCbsClassTrib.replace(/\D/g, '').slice(0, 6) || '410004',
+      nfeEbookInfoAdicional: nfeEbookInfoAdicional.trim(),
     });
 
     setSavedSuccess(true);
@@ -815,8 +891,286 @@ export const ConfiguracoesFiscaisView: React.FC = () => {
                 </select>
               </div>
             </div>
+            <div className="pt-3 border-t border-slate-100 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-indigo-950 text-xs">
+                  NFS-e Internacional — Exportação de Serviços (Hotmart / Exterior)
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                  Consumo no Exterior • Sem vínculo • Fomento Nenhum • MDIC: Não
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    CST IBS/CBS Exportação (3 dígitos)
+                  </label>
+                  <input
+                    type="text"
+                    value={nfseExportIbsCbsCst}
+                    onChange={e => setNfseExportIbsCbsCst(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Classificação Tributária Exportação
+                  </label>
+                  <input
+                    type="text"
+                    value={nfseExportIbsCbsClassTrib}
+                    onChange={e => setNfseExportIbsCbsClassTrib(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Indicador de Operação Exportação (cIndOp)
+                  </label>
+                  <input
+                    type="text"
+                    value={nfseExportIndOp}
+                    onChange={e => setNfseExportIndOp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         )}
+      </div>
+
+      {/* NF-e Modelo 55 — E-books (SEFAZ-SC / SVRS) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center border border-sky-200">
+              <Server className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-bold text-slate-800 text-base">
+                  NF-e Modelo 55 — E-books (SEFAZ-SC / SVRS Direto)
+                </h2>
+                <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 font-bold text-[10px] border border-sky-300">
+                  IE SC: {stateRegistration || '264108787'} • Imune Art. 150, VI, d CF/88
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Emissão oficial de NF-e 4.00 direto na SEFAZ-SC (SVRS) usando o mesmo Certificado A1, sem intermediários pagos. Aplicada automaticamente a todos os produtos marcados como <strong>E-book</strong> na aba Produtos.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleTestSefazNfe}
+            disabled={isTestingSefazNfe || !hasLoadedCert}
+            className="px-3.5 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 disabled:opacity-50 cursor-pointer"
+          >
+            {isTestingSefazNfe ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Activity className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {isTestingSefazNfe
+                ? 'Consultando SEFAZ-SC...'
+                : `Testar SEFAZ-SC (${fiscalEnvironment === 'PRODUCAO' ? 'Produção' : 'Homologação'})`}
+            </span>
+          </button>
+        </div>
+
+        {sefazNfeTestResult && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+              sefazNfeTestResult.success
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            {sefazNfeTestResult.success ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            )}
+            <div>
+              <p>{sefazNfeTestResult.message}</p>
+              {sefazNfeTestResult.endpointUrl && (
+                <p className="font-mono text-[10px] opacity-80 mt-0.5 break-all">
+                  Endpoint SVRS: {sefazNfeTestResult.endpointUrl}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Inscrição Estadual (SC)</label>
+            <input
+              type="text"
+              value={stateRegistration}
+              onChange={e => setStateRegistration(e.target.value.replace(/\D/g, ''))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Série NF-e</label>
+            <input
+              type="text"
+              value={nfeSeries}
+              onChange={e => setNfeSeries(e.target.value.replace(/\D/g, '').slice(0, 3))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Próximo Nº NF-e</label>
+            <input
+              type="number"
+              min={1}
+              value={nextNfeNumber}
+              onChange={e => setNextNfeNumber(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">NCM (E-book)</label>
+            <input
+              type="text"
+              value={nfeEbookNcm}
+              onChange={e => setNfeEbookNcm(e.target.value.replace(/\D/g, '').slice(0, 8))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">CSOSN / Cód. Benefício</label>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={nfeEbookCsosn}
+                onChange={e => setNfeEbookCsosn(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                className="w-16 px-2 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+                title="CSOSN"
+              />
+              <input
+                type="text"
+                value={nfeEbookBeneficioFiscal}
+                onChange={e => setNfeEbookBeneficioFiscal(e.target.value.toUpperCase().slice(0, 10))}
+                className="flex-1 min-w-0 px-2 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+                title="Código Benefício Fiscal SC"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs pt-2 border-t border-slate-100">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">CFOP Interno (SC)</label>
+            <input
+              type="text"
+              value={nfeEbookCfopInterno}
+              onChange={e => setNfeEbookCfopInterno(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">CFOP Inter. Não Contrib.</label>
+            <input
+              type="text"
+              value={nfeEbookCfopInterNaoContrib}
+              onChange={e => setNfeEbookCfopInterNaoContrib(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">CFOP Inter. Contrib.</label>
+            <input
+              type="text"
+              value={nfeEbookCfopInterContrib}
+              onChange={e => setNfeEbookCfopInterContrib(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">CFOP Exportação (uTrib: KG)</label>
+            <input
+              type="text"
+              value={nfeEbookCfopExportacao}
+              onChange={e => setNfeEbookCfopExportacao(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">PIS/COFINS Nac.</label>
+            <input
+              type="text"
+              value={nfeEbookCstPisCofinsNacional}
+              onChange={e => setNfeEbookCstPisCofinsNacional(e.target.value.replace(/\D/g, '').slice(0, 2))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">PIS/COFINS Exp.</label>
+            <input
+              type="text"
+              value={nfeEbookCstPisCofinsExport}
+              onChange={e => setNfeEbookCstPisCofinsExport(e.target.value.replace(/\D/g, '').slice(0, 2))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">CST IPI</label>
+            <input
+              type="text"
+              value={nfeEbookCstIpi}
+              onChange={e => setNfeEbookCstIpi(e.target.value.replace(/\D/g, '').slice(0, 2))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Enq. IPI</label>
+            <input
+              type="text"
+              value={nfeEbookEnqIpi}
+              onChange={e => setNfeEbookEnqIpi(e.target.value.replace(/\D/g, '').slice(0, 3))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">CST IBS/CBS</label>
+            <input
+              type="text"
+              value={nfeEbookIbsCbsCst}
+              onChange={e => setNfeEbookIbsCbsCst(e.target.value.replace(/\D/g, '').slice(0, 3))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">ClassTrib IBS/CBS</label>
+            <input
+              type="text"
+              value={nfeEbookIbsCbsClassTrib}
+              onChange={e => setNfeEbookIbsCbsClassTrib(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono text-slate-800"
+            />
+          </div>
+        </div>
+
+        <div className="text-xs">
+          <label className="block font-semibold text-slate-700 mb-1">
+            Informações Adicionais Complementares (infCpl)
+          </label>
+          <textarea
+            rows={3}
+            value={nfeEbookInfoAdicional}
+            onChange={e => setNfeEbookInfoAdicional(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg border border-slate-300 text-slate-800 text-xs leading-relaxed"
+          />
+        </div>
       </div>
 
       {/* Motor de Transmissão Direta Sefin Nacional (Sem Intermediários) */}

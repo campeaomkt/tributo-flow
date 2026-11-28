@@ -7,7 +7,10 @@ import {
   MonthlyClosing, 
   PlatformId,
   MunicipalProvider,
-  FiscalEnvironment 
+  FiscalEnvironment,
+  ProductFiscalCategory,
+  ProductFiscalRule,
+  InvoiceModel
 } from '../types';
 import { 
   initialCompanySettings, 
@@ -19,13 +22,18 @@ import { calculateTaxes } from '../services/taxCalculator';
 import { generateLocalDanfsePdf } from '../services/danfsePdfGenerator';
 import {
   transmitDirectToPrefeitura,
+  transmitNfeDirect,
   cancelNfseDirect,
+  cancelNfeDirect,
   consultNfseDirect,
   downloadOfficialDanfse,
   fetchServerCertStatus,
   testSefinMtlsConnection,
+  testSefazNfeDirect,
   fetchKiwifyServerStatus,
   syncKiwifySalesFromApi,
+  fetchHotmartServerStatus,
+  syncHotmartSalesFromApi,
   DirectTransmissionResult,
   ServerCertStatus,
   SefinConnectionTestResult,
@@ -81,6 +89,21 @@ interface FiscalContextType {
   kiwifySyncError: string | null;
   setKiwifySecretMem: (secret: string) => void;
 
+  // Real Hotmart Developers API v1 sync state
+  isSyncingHotmart: boolean;
+  hotmartServerConfigured: boolean;
+  hasHotmartSecret: boolean;
+  hotmartSecretValue: string;
+  hotmartBasicValue: string;
+  hotmartSyncError: string | null;
+  setHotmartSecretMem: (secret: string) => void;
+  setHotmartBasicMem: (basicToken: string) => void;
+
+  // Persistent per-product fiscal classification (COURSE -> NFS-e, EBOOK -> NF-e Modelo 55)
+  productRules: Record<string, ProductFiscalRule>;
+  getProductFiscalCategory: (productName: string, productId?: string) => ProductFiscalCategory;
+  setProductFiscalCategory: (productName: string, category: ProductFiscalCategory, productId?: string) => void;
+
   // Automatic in-app transmission & refund-cancellation queue (while tab is open)
   autoTransmitState: {
     isRunning: boolean;
@@ -111,6 +134,15 @@ interface FiscalContextType {
   consultInvoiceSefin: (invoiceId: string) => Promise<{ success: boolean; message: string; nfseXml?: string }>;
   downloadOfficialDanfsePdf: (invoiceId: string) => Promise<{ success: boolean; message: string }>;
   testSefinMtls: () => Promise<SefinConnectionTestResult>;
+  testSefazNfeStatus: (env?: FiscalEnvironment) => Promise<{
+    success: boolean;
+    environment: FiscalEnvironment;
+    endpointUrl?: string;
+    httpStatus: number;
+    cStat?: string;
+    xMotivo?: string;
+    message: string;
+  }>;
   simulateSale: (saleInput: {
     platform: PlatformId;
     productName: string;
@@ -122,10 +154,18 @@ interface FiscalContextType {
   }) => void;
   simulateRefund: (saleId: string) => void;
   processKiwifyWebhook: (payload: any) => void;
+  processHotmartWebhook: (payload: any) => void;
   syncKiwifySales: (override?: {
     clientId?: string;
     clientSecret?: string;
     accountId?: string;
+    startDate?: string;
+    endDate?: string;
+  }) => Promise<{ success: boolean; totalFetched: number; addedCount: number; error?: string }>;
+  syncHotmartSales: (override?: {
+    clientId?: string;
+    clientSecret?: string;
+    basicToken?: string;
     startDate?: string;
     endDate?: string;
   }) => Promise<{ success: boolean; totalFetched: number; addedCount: number; error?: string }>;
@@ -148,6 +188,7 @@ const STORAGE_KEYS = {
   SALES: 'tributoflow_sales_v8',
   INVOICES: 'tributoflow_invoices_v8',
   CLOSINGS: 'tributoflow_closings_v8',
+  PRODUCT_RULES: 'tributoflow_product_rules_v1',
 };
 
 export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -195,6 +236,26 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ibsCbsIndDest: parsed.ibsCbsIndDest || '0',
           ibsCbsCst: parsed.ibsCbsCst || '000',
           ibsCbsClassTrib: parsed.ibsCbsClassTrib || '000001',
+          nfseExportIbsCbsCst: parsed.nfseExportIbsCbsCst || '410',
+          nfseExportIbsCbsClassTrib: parsed.nfseExportIbsCbsClassTrib || '410004',
+          nfseExportIbsCbsIndOp: parsed.nfseExportIbsCbsIndOp || '100302',
+          stateRegistration: parsed.stateRegistration || '264108787',
+          nfeSeries: parsed.nfeSeries || '2',
+          nextNfeNumber: Math.max(1, Number(parsed.nextNfeNumber) || 1),
+          nfeEbookNcm: parsed.nfeEbookNcm || '49019900',
+          nfeEbookCsosn: parsed.nfeEbookCsosn || '300',
+          nfeEbookBeneficioFiscal: parsed.nfeEbookBeneficioFiscal || 'SC800001',
+          nfeEbookCfopInterno: parsed.nfeEbookCfopInterno || '5101',
+          nfeEbookCfopInterNaoContrib: parsed.nfeEbookCfopInterNaoContrib || '6107',
+          nfeEbookCfopInterContrib: parsed.nfeEbookCfopInterContrib || '6101',
+          nfeEbookCfopExportacao: parsed.nfeEbookCfopExportacao || '7101',
+          nfeEbookCstPisCofinsNacional: parsed.nfeEbookCstPisCofinsNacional || '49',
+          nfeEbookCstPisCofinsExport: parsed.nfeEbookCstPisCofinsExport || '08',
+          nfeEbookCstIpi: parsed.nfeEbookCstIpi || '54',
+          nfeEbookEnqIpi: parsed.nfeEbookEnqIpi || '001',
+          nfeEbookIbsCbsCst: parsed.nfeEbookIbsCbsCst || '410',
+          nfeEbookIbsCbsClassTrib: parsed.nfeEbookIbsCbsClassTrib || '410004',
+          nfeEbookInfoAdicional: parsed.nfeEbookInfoAdicional || initialCompanySettings.nfeEbookInfoAdicional,
           municipalRegistration: parsed.municipalRegistration || '1618',
           certificatePassword: undefined, // Never hydrate secret from localStorage
         };
@@ -280,6 +341,162 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
+  // Hotmart API credentials persisted encrypted in browser IndexedDB vault (AES-GCM)
+  const [hotmartSecretMem, setHotmartSecretState] = useState<string>('');
+  const [hotmartBasicMem, setHotmartBasicState] = useState<string>('');
+  const [hotmartServerConfigured, setHotmartServerConfigured] = useState<boolean>(false);
+  const [isSyncingHotmart, setIsSyncingHotmart] = useState<boolean>(false);
+  const [hotmartSyncError, setHotmartSyncError] = useState<string | null>(null);
+  const hasHotmartSecret = Boolean(hotmartSecretMem.trim() || hotmartBasicMem.trim() || hotmartServerConfigured);
+
+  const setHotmartSecretMem = (secret: string) => {
+    const clean = secret.trim();
+    setHotmartSecretState(clean);
+    if (clean) {
+      void saveVaultItem('hotmart_client_secret', clean);
+    } else {
+      void deleteVaultItem('hotmart_client_secret');
+    }
+  };
+
+  const setHotmartBasicMem = (basicToken: string) => {
+    const clean = basicToken.trim();
+    setHotmartBasicState(clean);
+    if (clean) {
+      void saveVaultItem('hotmart_basic_token', clean);
+    } else {
+      void deleteVaultItem('hotmart_basic_token');
+    }
+  };
+
+  // Persistent per-product fiscal classification (COURSE -> NFS-e, EBOOK -> NF-e Modelo 55)
+  const normalizeProductKey = (name?: string, productId?: string) => {
+    const raw = (name || productId || 'produto').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    return raw.replace(/\s+/g, ' ');
+  };
+
+  const [productRules, setProductRules] = useState<Record<string, ProductFiscalRule>>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.PRODUCT_RULES);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const productRulesRef = useRef(productRules);
+  productRulesRef.current = productRules;
+
+  const getProductFiscalCategory = (productName: string, productId?: string): ProductFiscalCategory => {
+    const rules = productRulesRef.current;
+    const byName = rules[normalizeProductKey(productName)];
+    if (byName) return byName.category;
+    if (productId) {
+      const byId = rules[normalizeProductKey(productId)];
+      if (byId) return byId.category;
+    }
+    // Smart initial default before user overrides: detect ebook/livro keywords
+    const lower = (productName || '').toLowerCase();
+    if (/\b(e-?book|livro digital|pdf|guia digital)\b/i.test(lower)) {
+      return 'EBOOK';
+    }
+    return 'COURSE';
+  };
+
+  const resolveCfopForInvoice = (
+    customer: { state?: string; country?: string; isInternational?: boolean; ieIndicator?: '1' | '2' | '9'; stateRegistration?: string; document?: string },
+    isIntl: boolean | undefined,
+    comp: CompanySettings
+  ): string => {
+    const exportFlag =
+      Boolean(isIntl || customer.isInternational) ||
+      (customer.country && !['BR', 'BRA', 'BRASIL', 'BRAZIL'].includes(customer.country.trim().toUpperCase())) ||
+      (customer.state || '').trim().toUpperCase() === 'EX';
+    if (exportFlag) return comp.nfeEbookCfopExportacao || '7101';
+    const emitUf = (comp.address?.state || 'SC').trim().toUpperCase();
+    const destUf = (customer.state || emitUf).trim().toUpperCase();
+    if (destUf === emitUf) return comp.nfeEbookCfopInterno || '5101';
+    const docDigits = (customer.document || '').replace(/\D/g, '');
+    const isContrib =
+      docDigits.length === 14 &&
+      (customer.ieIndicator === '1' || (customer.stateRegistration || '').replace(/\D/g, '').length >= 8);
+    return isContrib ? (comp.nfeEbookCfopInterContrib || '6101') : (comp.nfeEbookCfopInterNaoContrib || '6107');
+  };
+
+  const setProductFiscalCategory = (
+    productName: string,
+    category: ProductFiscalCategory,
+    productId?: string
+  ) => {
+    const key = normalizeProductKey(productName, productId);
+    const activeComp = companyRef.current;
+    const rule: ProductFiscalRule = {
+      productKey: key,
+      productName: productName.trim() || key,
+      category,
+      ncm: category === 'EBOOK' ? activeComp.nfeEbookNcm || '49019900' : undefined,
+      serviceCode: category === 'COURSE' ? activeComp.serviceCode || '080201' : undefined,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setProductRules(prev => {
+      const next = { ...prev, [key]: rule };
+      if (productId) {
+        const idKey = normalizeProductKey(productId);
+        if (idKey && idKey !== key) {
+          next[idKey] = { ...rule, productKey: idKey };
+        }
+      }
+      productRulesRef.current = next;
+      try {
+        localStorage.setItem(STORAGE_KEYS.PRODUCT_RULES, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+
+    // Immediately update pending invoices & sales matching this product (never mutates already EMITIDA notes)
+    const nextModel: InvoiceModel = category === 'EBOOK' ? 'NF-e' : 'NFS-e';
+    setSales(prev => {
+      const updated = prev.map(s => {
+        if (normalizeProductKey(s.productName, s.productId) !== key && (!productId || s.productId !== productId)) {
+          return s;
+        }
+        return { ...s, productCategory: category };
+      });
+      salesRef.current = updated;
+      return updated;
+    });
+
+    setInvoices(prev => {
+      const updated = prev.map(inv => {
+        if (inv.status !== 'PENDENTE' && inv.status !== 'ERRO') return inv;
+        const matchesName = normalizeProductKey(inv.productName, inv.productId) === key;
+        const matchesId = Boolean(productId && inv.productId && inv.productId === productId);
+        if (!matchesName && !matchesId) return inv;
+
+        const cfop = category === 'EBOOK' ? resolveCfopForInvoice(inv.customer, inv.isInternational, activeComp) : undefined;
+        const ncm = category === 'EBOOK' ? activeComp.nfeEbookNcm || '49019900' : undefined;
+        const description =
+          category === 'EBOOK'
+            ? `E-book Digital (Imune Art. 150, VI, d CF/88): ${inv.productName}`
+            : `Curso, treinamento e material educacional digital: ${inv.productName}`;
+
+        return {
+          ...inv,
+          model: nextModel,
+          productCategory: category,
+          cfop,
+          ncm,
+          description,
+          cnae: category === 'EBOOK' ? '4761-0/01' : activeComp.cnaePrincipal || '8599-6/04',
+        };
+      });
+      invoicesRef.current = updated;
+      return updated;
+    });
+  };
+
   const [platforms, setPlatforms] = useState<PlatformConfig[]>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.PLATFORMS);
     if (saved) {
@@ -311,6 +528,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const invoicesRef = useRef(invoices);
   invoicesRef.current = invoices;
   const nextDpsNumberRef = useRef<number>(Math.max(1, Number(company.nextDpsNumber) || 1));
+  const nextNfeNumberRef = useRef<number>(Math.max(1, Number(company.nextNfeNumber) || 1));
   const autoQueueBusyRef = useRef<boolean>(false);
   const autoFailedIdsRef = useRef<Set<string>>(new Set());
   const autoCancelFailedIdsRef = useRef<Set<string>>(new Set());
@@ -615,6 +833,26 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           accountId: migratedAccountId,
         });
       }
+
+      // 4. Restore Hotmart encrypted credentials & server status
+      const [hmSecret, hmBasic, hmStatus] = await Promise.all([
+        loadVaultItem('hotmart_client_secret'),
+        loadVaultItem('hotmart_basic_token'),
+        fetchHotmartServerStatus(),
+      ]);
+      if (cancelled) return;
+      setHotmartServerConfigured(hmStatus.configured);
+      if (hmSecret) setHotmartSecretState(hmSecret);
+      if (hmBasic) setHotmartBasicState(hmBasic);
+
+      const hmPlatform = platformsRef.current.find(p => p.id === 'hotmart');
+      if (hmPlatform?.enabled && (hmSecret || hmBasic || hmStatus.configured)) {
+        void syncHotmartSales({
+          clientId: hmPlatform.clientId || undefined,
+          clientSecret: hmSecret || undefined,
+          basicToken: hmBasic || undefined,
+        });
+      }
     };
 
     void hydrateAll();
@@ -672,6 +910,8 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           data.events.forEach((evt: any) => {
             if (evt.platform === 'kiwify' && evt.body) {
               processKiwifyWebhook(evt.body);
+            } else if (evt.platform === 'hotmart' && evt.body) {
+              processHotmartWebhook(evt.body);
             }
           });
         }
@@ -702,6 +942,9 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     if (typeof settings.nextDpsNumber === 'number' && !Number.isNaN(settings.nextDpsNumber)) {
       nextDpsNumberRef.current = Math.max(1, settings.nextDpsNumber);
+    }
+    if (typeof settings.nextNfeNumber === 'number' && !Number.isNaN(settings.nextNfeNumber)) {
+      nextNfeNumberRef.current = Math.max(1, settings.nextNfeNumber);
     }
 
     setCompany(prev => {
@@ -777,8 +1020,144 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const inv = invoicesRef.current.find(i => i.id === invoiceId);
     if (!inv) throw new Error('Nota fiscal não encontrada.');
 
-    // Always use TributoFlow's dedicated DPS series (default "2") and strictly sequential DPS counter ref
-    // so sequential auto-transmissions NEVER collide on DPS numbering or with Spedy's Series 1
+    const linkedSale = salesRef.current.find(s => s.id === inv.saleId);
+    const resolvedCategory = inv.productCategory || getProductFiscalCategory(inv.productName, inv.productId);
+    const isNfe55 = inv.model === 'NF-e' || resolvedCategory === 'EBOOK';
+
+    if (isNfe55) {
+      // --- ROUTE TO OFFICIAL SEFAZ-SC (SVRS) NF-e MODELO 55 FOR E-BOOKS ---
+      const activeNfeSeries = (activeCompany.nfeSeries || '2').replace(/\D/g, '') || '2';
+      const nextNfeNum = Math.max(
+        1,
+        nextNfeNumberRef.current || 1,
+        Number(activeCompany.nextNfeNumber) || 1
+      );
+      const invToSend: FiscalInvoice = {
+        ...inv,
+        model: 'NF-e',
+        productCategory: 'EBOOK',
+        series: activeNfeSeries,
+        rpsNumber: String(nextNfeNum),
+      };
+
+      const result = await transmitNfeDirect(
+        invToSend,
+        activeCompany,
+        effectiveEnv,
+        certPfxBase64 || undefined,
+        certPasswordMem || undefined,
+        linkedSale?.paymentMethod
+      );
+
+      if (result.success) {
+        const advancedNext = nextNfeNum + 1;
+        nextNfeNumberRef.current = Math.max(nextNfeNumberRef.current, advancedNext);
+        setCompany(prev => {
+          const updated = {
+            ...prev,
+            nfeSeries: activeNfeSeries,
+            nextNfeNumber: Math.max(prev.nextNfeNumber || 1, advancedNext),
+          };
+          companyRef.current = updated;
+          return updated;
+        });
+
+        setInvoices(prev => {
+          const updated = prev.map(i => {
+            if (i.id !== invoiceId) return i;
+            return {
+              ...i,
+              model: 'NF-e' as const,
+              productCategory: 'EBOOK' as const,
+              series: invToSend.series,
+              rpsNumber: invToSend.rpsNumber,
+              cfop: result.cfop || i.cfop,
+              ncm: result.ncm || i.ncm || activeCompany.nfeEbookNcm || '49019900',
+              status: 'EMITIDA' as const,
+              issuedAt: result.authorizedAt,
+              transmissionMode: 'DIRETO_PREFEITURA' as const,
+              municipalProvider: 'PADRAO_NACIONAL' as const,
+              environment: result.environment,
+              municipalProtocol: result.nfeProtocol || result.municipalProtocol,
+              nfeProtocol: result.nfeProtocol || result.municipalProtocol,
+              officialInvoiceNumber: result.officialNumber,
+              municipalAuthCode: result.chaveAcesso || result.municipalAuthCode,
+              chaveAcessoNacional: result.chaveAcesso,
+              dpsId: result.dpsId,
+              nfseXmlNacional: result.nfseXml,
+              sefinEndpointUrl: result.endpointUrl,
+              municipalUrl: result.municipalUrl,
+              authorizedAt: result.authorizedAt,
+              soapRequestXml: result.soapRequestXml,
+              soapResponseXml: result.soapResponseXml,
+              signedXml: result.signedXml,
+              verificationCode: result.chaveAcesso || result.municipalAuthCode,
+              accessKey: result.chaveAcesso || i.accessKey,
+              number: result.officialNumber.replace('/', ''),
+              scheduledFor: undefined,
+              sefinErrors: [],
+              lastTransmissionError: undefined,
+              emailSent: true,
+            };
+          });
+          invoicesRef.current = updated;
+          return updated;
+        });
+
+        setSales(prev => {
+          const updated = prev.map(s => (s.invoiceId === invoiceId ? { ...s, invoiceStatus: 'EMITIDA' as const } : s));
+          salesRef.current = updated;
+          return updated;
+        });
+      } else {
+        // SEFAZ duplicate NF-e rejection codes (204 = Duplicidade, 539 = Duplicidade com diferença na chave)
+        const isDuplicateNfe =
+          result.cStat === '204' ||
+          result.cStat === '539' ||
+          result.errors?.some(e => e.codigo === '204' || e.codigo === '539');
+        if (isDuplicateNfe) {
+          const advancedNext = nextNfeNum + 1;
+          nextNfeNumberRef.current = Math.max(nextNfeNumberRef.current, advancedNext);
+          setCompany(prev => {
+            const updated = {
+              ...prev,
+              nfeSeries: activeNfeSeries,
+              nextNfeNumber: Math.max(prev.nextNfeNumber || 1, advancedNext),
+            };
+            companyRef.current = updated;
+            return updated;
+          });
+        }
+
+        setInvoices(prev => {
+          const updated = prev.map(i => {
+            if (i.id !== invoiceId) return i;
+            return {
+              ...i,
+              model: 'NF-e' as const,
+              series: invToSend.series,
+              rpsNumber: invToSend.rpsNumber,
+              cfop: result.cfop || i.cfop,
+              ncm: result.ncm || i.ncm,
+              status: 'PENDENTE' as const,
+              environment: result.environment,
+              sefinEndpointUrl: result.endpointUrl,
+              soapRequestXml: result.soapRequestXml || i.soapRequestXml,
+              soapResponseXml: result.soapResponseXml || i.soapResponseXml,
+              signedXml: result.signedXml || i.signedXml,
+              sefinErrors: result.errors,
+              lastTransmissionError: result.message,
+            };
+          });
+          invoicesRef.current = updated;
+          return updated;
+        });
+      }
+
+      return result;
+    }
+
+    // --- ROUTE TO OFFICIAL SEFIN NACIONAL (NFS-e PADRÃO NACIONAL v1.01) FOR COURSES / VIDEO AULAS ---
     const activeSeries = (activeCompany.dpsSeries || '2').replace(/\D/g, '') || '2';
     const nextNum = Math.max(
       1,
@@ -787,6 +1166,8 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
     const invToSend: FiscalInvoice = {
       ...inv,
+      model: 'NFS-e',
+      productCategory: 'COURSE',
       series: activeSeries,
       rpsNumber: String(nextNum),
     };
@@ -801,7 +1182,6 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
 
     if (result.success) {
-      // Advance sequential DPS counter immediately in ref + state so the next queued emission gets nextNum + 1
       const advancedNext = nextNum + 1;
       nextDpsNumberRef.current = Math.max(nextDpsNumberRef.current, advancedNext);
       setCompany(prev => {
@@ -814,17 +1194,17 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return updated;
       });
 
-      setInvoices(prev =>
-        prev.map(i => {
+      setInvoices(prev => {
+        const updated = prev.map(i => {
           if (i.id !== invoiceId) return i;
           return {
             ...i,
             series: invToSend.series,
             rpsNumber: invToSend.rpsNumber,
-            status: 'EMITIDA',
+            status: 'EMITIDA' as const,
             issuedAt: result.authorizedAt,
-            transmissionMode: 'DIRETO_PREFEITURA',
-            municipalProvider: 'PADRAO_NACIONAL',
+            transmissionMode: 'DIRETO_PREFEITURA' as const,
+            municipalProvider: 'PADRAO_NACIONAL' as const,
             environment: result.environment,
             municipalProtocol: result.municipalProtocol,
             officialInvoiceNumber: result.officialNumber,
@@ -846,19 +1226,17 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             lastTransmissionError: undefined,
             emailSent: true,
           };
-        })
-      );
+        });
+        invoicesRef.current = updated;
+        return updated;
+      });
 
-      setSales(prev =>
-        prev.map(s => {
-          if (s.invoiceId === invoiceId) {
-            return { ...s, invoiceStatus: 'EMITIDA' };
-          }
-          return s;
-        })
-      );
+      setSales(prev => {
+        const updated = prev.map(s => (s.invoiceId === invoiceId ? { ...s, invoiceStatus: 'EMITIDA' as const } : s));
+        salesRef.current = updated;
+        return updated;
+      });
     } else {
-      // If Sefin Nacional reports E0014 (duplicate DPS series+number), auto-increment nextDpsNumber
       const isDuplicateDps =
         result.errors?.some(e => e.codigo === 'E0014') ||
         (result.message || '').includes('E0014');
@@ -876,16 +1254,15 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
       }
 
-      // Never fake EMITIDA — keep PENDENTE and store the real Sefin Nacional rejection + signed XML for inspection
-      setInvoices(prev =>
-        prev.map(i => {
+      setInvoices(prev => {
+        const updated = prev.map(i => {
           if (i.id !== invoiceId) return i;
           return {
             ...i,
             series: invToSend.series,
             rpsNumber: invToSend.rpsNumber,
-            status: 'PENDENTE',
-            municipalProvider: 'PADRAO_NACIONAL',
+            status: 'PENDENTE' as const,
+            municipalProvider: 'PADRAO_NACIONAL' as const,
             environment: result.environment,
             dpsId: result.dpsId || i.dpsId,
             sefinEndpointUrl: result.endpointUrl,
@@ -895,8 +1272,10 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             sefinErrors: result.errors,
             lastTransmissionError: result.message,
           };
-        })
-      );
+        });
+        invoicesRef.current = updated;
+        return updated;
+      });
     }
 
     return result;
@@ -911,45 +1290,62 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const now = new Date();
     const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
-    // If invoice was genuinely authorized on Sefin Nacional, transmit official Event e101101
     if (inv?.chaveAcessoNacional) {
-      const cancelRes = await cancelNfseDirect({
-        chaveAcesso: inv.chaveAcessoNacional,
-        cnpjAutor: activeCompany.cnpj,
-        motivoDesc: reason,
-        motivoCode: '2',
-        environment: inv.environment || activeCompany.fiscalEnvironment || 'HOMOLOGACAO',
-        pfxBase64: certPfxBase64 || undefined,
-        certPassword: certPasswordMem || undefined,
-      });
-
-      if (!cancelRes.success) {
-        return { success: false, message: cancelRes.message };
+      if (inv.model === 'NF-e') {
+        // Official NF-e Modelo 55 Cancellation Event 110111 on SEFAZ-SC (SVRS)
+        const cancelRes = await cancelNfeDirect({
+          chaveAcesso: inv.chaveAcessoNacional,
+          protocol: inv.nfeProtocol || inv.municipalProtocol || '',
+          cnpjAutor: activeCompany.cnpj,
+          justificativa: reason,
+          environment: inv.environment || activeCompany.fiscalEnvironment || 'HOMOLOGACAO',
+          pfxBase64: certPfxBase64 || undefined,
+          certPassword: certPasswordMem || undefined,
+        });
+        if (!cancelRes.success) {
+          return { success: false, message: cancelRes.message };
+        }
+      } else {
+        // Official NFS-e Cancellation Event e101101 on Sefin Nacional
+        const cancelRes = await cancelNfseDirect({
+          chaveAcesso: inv.chaveAcessoNacional,
+          cnpjAutor: activeCompany.cnpj,
+          motivoDesc: reason,
+          motivoCode: '2',
+          environment: inv.environment || activeCompany.fiscalEnvironment || 'HOMOLOGACAO',
+          pfxBase64: certPfxBase64 || undefined,
+          certPassword: certPasswordMem || undefined,
+        });
+        if (!cancelRes.success) {
+          return { success: false, message: cancelRes.message };
+        }
       }
     }
 
-    setInvoices(prev =>
-      prev.map(item => {
+    setInvoices(prev => {
+      const updated = prev.map(item => {
         if (item.id !== invoiceId) return item;
         return {
           ...item,
-          status: 'CANCELADA',
+          status: 'CANCELADA' as const,
           cancelledAt: formattedDate,
           cancellationReason: reason,
         };
-      })
-    );
+      });
+      invoicesRef.current = updated;
+      return updated;
+    });
 
-    setSales(prev =>
-      prev.map(s => {
-        if (s.invoiceId === invoiceId) {
-          return { ...s, invoiceStatus: 'CANCELADA' };
-        }
-        return s;
-      })
-    );
+    setSales(prev => {
+      const updated = prev.map(s => (s.invoiceId === invoiceId ? { ...s, invoiceStatus: 'CANCELADA' as const } : s));
+      salesRef.current = updated;
+      return updated;
+    });
 
-    return { success: true, message: 'NFS-e cancelada com sucesso.' };
+    return {
+      success: true,
+      message: inv?.model === 'NF-e' ? 'NF-e cancelada com sucesso na SEFAZ-SC.' : 'NFS-e cancelada com sucesso.',
+    };
   };
 
   const consultInvoiceSefin = async (invoiceId: string) => {
@@ -1029,6 +1425,14 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const testSefinMtls = async (): Promise<SefinConnectionTestResult> => {
     return testSefinMtlsConnection({
       ibgeCode: '4201109',
+      pfxBase64: certPfxBase64 || undefined,
+      certPassword: certPasswordMem || undefined,
+    });
+  };
+
+  const testSefazNfeStatus = async (env?: FiscalEnvironment) => {
+    return testSefazNfeDirect({
+      environment: env || companyRef.current.fiscalEnvironment || 'HOMOLOGACAO',
       pfxBase64: certPfxBase64 || undefined,
       certPassword: certPasswordMem || undefined,
     });
@@ -1271,15 +1675,31 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const saleId = `sale_kw_${Date.now()}`;
       const invId = `inv_kw_${Date.now()}`;
 
-      // Invoices remain PENDENTE until transmitted to the City Hall (Betha Sistemas)
+      // Invoices remain PENDENTE until transmitted
       const invStatus: 'EMITIDA' | 'PENDENTE' = 'PENDENTE';
+      const activeComp = companyRef.current;
+      const productIdVal = order.Product?.product_id || 'prod_kw';
+      const category = getProductFiscalCategory(fullProductName, productIdVal);
+      const isEbook = category === 'EBOOK';
+
+      const newCustomer = {
+        id: `cust_${Date.now()}`,
+        name: customerName,
+        document: customerDoc,
+        email: customerEmail,
+        city: 'São Paulo',
+        state: 'SP',
+        country: 'BR',
+        isInternational: false,
+      };
 
       const newSale: Sale = {
         id: saleId,
         externalSaleId: orderRef,
         platform: 'kiwify',
         productName: fullProductName,
-        productId: order.Product?.product_id || 'prod_kw',
+        productId: productIdVal,
+        productCategory: category,
         amount,
         paymentMethod,
         installments: order.installments || 1,
@@ -1287,41 +1707,41 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         createdAt: order.created_at || formattedDate,
         paidAt: order.approved_date || formattedDate,
         warrantyExpiresAt: formattedWarranty,
-        customer: {
-          id: `cust_${Date.now()}`,
-          name: customerName,
-          document: customerDoc,
-          email: customerEmail,
-          city: 'São Paulo',
-          state: 'SP',
-        },
+        customer: newCustomer,
         invoiceId: invId,
         invoiceStatus: invStatus,
       };
 
-      const taxes = calculateTaxes(amount, company);
-      const invoiceNum = (20260000001 + invoices.length).toString();
+      const taxes = calculateTaxes(amount, activeComp);
+      const invoiceNum = (20260000001 + invoicesRef.current.length).toString();
+      const cfop = isEbook ? resolveCfopForInvoice(newCustomer, false, activeComp) : undefined;
 
       const newInvoice: FiscalInvoice = {
         id: invId,
         number: invoiceNum,
-        series: company.dpsSeries || '2',
-        rpsNumber: String((company.nextDpsNumber || 1) + invoices.length),
+        series: isEbook ? (activeComp.nfeSeries || '2') : (activeComp.dpsSeries || '2'),
+        rpsNumber: String((isEbook ? (activeComp.nextNfeNumber || 1) : (activeComp.nextDpsNumber || 1)) + invoicesRef.current.length),
         verificationCode: 'PENDENTE',
-        accessKey: `352610${company.cnpj.replace(/\D/g, '')}5500100000${invoiceNum}100918231`,
+        accessKey: '',
         saleId: saleId,
         platform: 'kiwify',
-        model: 'NFS-e',
+        model: isEbook ? 'NF-e' : 'NFS-e',
+        productId: productIdVal,
+        productCategory: category,
+        cfop,
+        ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
         status: invStatus,
         issuedAt: formattedDate,
         scheduledFor: `${formattedWarranty} (Aguardando Transmissão)`,
-        customer: newSale.customer,
+        customer: newCustomer,
         productName: fullProductName,
-        description: `Curso, treinamento e material educacional digital: ${fullProductName}`,
-        serviceCode: company.serviceCode || '080201',
-        cnae: company.cnaePrincipal,
+        description: isEbook
+          ? `E-book Digital (Imune Art. 150, VI, d CF/88): ${fullProductName}`
+          : `Curso, treinamento e material educacional digital: ${fullProductName}`,
+        serviceCode: activeComp.serviceCode || '080201',
+        cnae: isEbook ? '4761-0/01' : (activeComp.cnaePrincipal || '8599-6/04'),
         grossAmount: amount,
-        netAmount: amount - taxes.totalTax,
+        netAmount: Number((amount - taxes.totalTax).toFixed(2)),
         taxes,
         emailSent: false,
       };
@@ -1506,35 +1926,49 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             item.status === 'chargedback' ||
             item.status === 'refused';
 
+          const category = getProductFiscalCategory(item.productName, item.productId);
+          const isEbook = category === 'EBOOK';
+          const customerObj = {
+            id: item.customer.id,
+            name: item.customer.name,
+            document: item.customer.document,
+            email: item.customer.email,
+            phone: item.customer.phone,
+            zipCode: item.customer.zipCode || existing?.customer.zipCode || '',
+            street: item.customer.street || existing?.customer.street || '',
+            number: item.customer.number || existing?.customer.number || '',
+            complement: item.customer.complement || existing?.customer.complement || '',
+            neighborhood: item.customer.neighborhood || existing?.customer.neighborhood || '',
+            city: item.customer.city || existing?.customer.city || 'Não informado',
+            state: item.customer.state || existing?.customer.state || '',
+            country: 'BR',
+            isInternational: false,
+          };
+          const cfop = isEbook ? resolveCfopForInvoice(customerObj, false, activeComp) : undefined;
+
           if (existing) {
-            // Preserve Sefin-authorized fields until official e101101 cancellation completes automatically
+            // Preserve authorized fields until official cancellation completes automatically
             if (existing.status === 'EMITIDA' || existing.chaveAcessoNacional) {
               nextInvoices.push(existing);
             } else {
               nextInvoices.push({
                 ...existing,
+                model: isEbook ? 'NF-e' : 'NFS-e',
+                productId: item.productId,
+                productCategory: category,
+                cfop,
+                ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
                 productName: item.productName,
-                description: `Curso, treinamento e material educacional digital: ${item.productName}`,
-                serviceCode: company.serviceCode || '080201',
-                cnae: company.cnaePrincipal || '8599-6/04',
+                description: isEbook
+                  ? `E-book Digital (Imune Art. 150, VI, d CF/88): ${item.productName}`
+                  : `Curso, treinamento e material educacional digital: ${item.productName}`,
+                serviceCode: activeComp.serviceCode || '080201',
+                cnae: isEbook ? '4761-0/01' : (activeComp.cnaePrincipal || '8599-6/04'),
                 grossAmount: item.amount,
                 netAmount: Number((item.amount - taxes.totalTax).toFixed(2)),
                 taxes,
                 status: isRefundOrCancel ? 'CANCELADA' : existing.status,
-                customer: {
-                  ...existing.customer,
-                  name: item.customer.name,
-                  document: item.customer.document,
-                  email: item.customer.email,
-                  phone: item.customer.phone,
-                  zipCode: item.customer.zipCode || existing.customer.zipCode,
-                  street: item.customer.street || existing.customer.street,
-                  number: item.customer.number || existing.customer.number,
-                  complement: item.customer.complement || existing.customer.complement,
-                  neighborhood: item.customer.neighborhood || existing.customer.neighborhood,
-                  city: item.customer.city || existing.customer.city,
-                  state: item.customer.state || existing.customer.state,
-                },
+                customer: customerObj,
               });
             }
           } else {
@@ -1548,34 +1982,27 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             nextInvoices.push({
               id: invId,
               number: invoiceNum,
-              series: company.dpsSeries || '2',
-              rpsNumber: String((company.nextDpsNumber || 1) + nextSeq - 1),
+              series: isEbook ? (activeComp.nfeSeries || '2') : (activeComp.dpsSeries || '2'),
+              rpsNumber: String((isEbook ? (activeComp.nextNfeNumber || 1) : (activeComp.nextDpsNumber || 1)) + nextSeq - 1),
               verificationCode: 'PENDENTE',
               accessKey: '',
               saleId,
               platform: 'kiwify',
-              model: 'NFS-e',
+              model: isEbook ? 'NF-e' : 'NFS-e',
+              productId: item.productId,
+              productCategory: category,
+              cfop,
+              ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
               status: item.status === 'refunded' || item.status === 'chargedback' ? 'CANCELADA' : 'PENDENTE',
               issuedAt: item.paidAt,
-              scheduledFor: `${formattedWarranty} (Aguardando Transmissão Sefin)`,
-              customer: {
-                id: item.customer.id,
-                name: item.customer.name,
-                document: item.customer.document,
-                email: item.customer.email,
-                phone: item.customer.phone,
-                zipCode: item.customer.zipCode || '',
-                street: item.customer.street || '',
-                number: item.customer.number || '',
-                complement: item.customer.complement || '',
-                neighborhood: item.customer.neighborhood || '',
-                city: item.customer.city || 'Não informado',
-                state: item.customer.state || '',
-              },
+              scheduledFor: `${formattedWarranty} (Aguardando Transmissão)`,
+              customer: customerObj,
               productName: item.productName,
-              description: `Curso, treinamento e material educacional digital: ${item.productName}`,
-              serviceCode: company.serviceCode || '080201',
-              cnae: company.cnaePrincipal || '8599-6/04',
+              description: isEbook
+                ? `E-book Digital (Imune Art. 150, VI, d CF/88): ${item.productName}`
+                : `Curso, treinamento e material educacional digital: ${item.productName}`,
+              serviceCode: activeComp.serviceCode || '080201',
+              cnae: isEbook ? '4761-0/01' : (activeComp.cnaePrincipal || '8599-6/04'),
               grossAmount: item.amount,
               netAmount: Number((item.amount - taxes.totalTax).toFixed(2)),
               taxes,
@@ -1612,6 +2039,471 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return { success: false, totalFetched: 0, addedCount: 0, error: errMsg };
     } finally {
       setIsSyncingKiwify(false);
+    }
+  };
+
+  const processHotmartWebhook = (payload: any) => {
+    try {
+      const event = String(payload?.event || payload?.hottok_event || '').toUpperCase();
+      const data = payload?.data || payload || {};
+      const purchase = data.purchase || {};
+      const buyer = data.buyer || {};
+      const product = data.product || {};
+
+      const transactionId = String(purchase.transaction || data.transaction || `HM-${Date.now()}`);
+      const statusUpper = String(purchase.status || '').toUpperCase();
+      const isChargeback =
+        event.includes('CHARGEBACK') ||
+        event.includes('PROTEST') ||
+        statusUpper.includes('CHARGEBACK') ||
+        statusUpper.includes('PROTEST');
+      const isRefundedOrCanceled =
+        isChargeback ||
+        event.includes('REFUND') ||
+        event.includes('CANCEL') ||
+        statusUpper === 'REFUNDED' ||
+        statusUpper === 'CANCELLED' ||
+        statusUpper === 'CANCELED' ||
+        statusUpper === 'EXPIRED';
+
+      if (isRefundedOrCanceled) {
+        const existingSale = salesRef.current.find(
+          s => s.externalSaleId === transactionId || s.id === `sale_hm_${transactionId}`
+        );
+        if (existingSale) {
+          simulateRefund(
+            existingSale.id,
+            isChargeback
+              ? 'Chargeback ou contestacao confirmada na plataforma Hotmart'
+              : 'Reembolso ou estorno confirmado na plataforma Hotmart'
+          );
+        }
+        return;
+      }
+
+      const activeComp = companyRef.current;
+      const hmPlatform = platformsRef.current.find(p => p.id === 'hotmart');
+      const productName = product.name || 'Infoproduto Hotmart';
+      const productId = String(product.id || product.ucode || 'prod_hm');
+      const category = getProductFiscalCategory(productName, productId);
+      const isEbook = category === 'EBOOK';
+
+      const currency = String(
+        purchase.price?.currency_value ||
+          purchase.original_offer_price?.currency_value ||
+          'USD'
+      ).toUpperCase();
+      const origValue = Number(purchase.price?.value ?? purchase.original_offer_price?.value ?? 0);
+      const countryCode = String(buyer.address?.country_iso || buyer.address?.country || (currency !== 'BRL' ? 'US' : 'BR')).toUpperCase();
+      const isInternational =
+        currency !== 'BRL' ||
+        (countryCode.length > 0 && !['BR', 'BRA', 'BRASIL', 'BRAZIL'].includes(countryCode));
+
+      // Approximate BRL conversion for instant webhook arrival (next API sync fetches live PTAX/FX)
+      const fallbackFx = currency === 'BRL' ? 1 : currency === 'EUR' ? 6.2 : currency === 'GBP' ? 7.3 : 5.8;
+      const amountBrl = Number((origValue * fallbackFx).toFixed(2));
+
+      const rawPay = String(purchase.payment?.type || '').toUpperCase();
+      const paymentMethod: 'PIX' | 'CARTAO_CREDITO' | 'BOLETO' = rawPay.includes('PIX')
+        ? 'PIX'
+        : rawPay.includes('BILLET') || rawPay.includes('BOLETO')
+        ? 'BOLETO'
+        : 'CARTAO_CREDITO';
+
+      const now = new Date();
+      const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+      const warrantyDays = hmPlatform?.warrantyDays ?? 7;
+      const warrantyDate = new Date();
+      warrantyDate.setDate(warrantyDate.getDate() + warrantyDays);
+      const formattedWarranty = `${warrantyDate.getFullYear()}-${String(warrantyDate.getMonth() + 1).padStart(2, '0')}-${String(warrantyDate.getDate()).padStart(2, '0')} 23:59:59`;
+
+      const customerObj = {
+        id: `cust_hm_${transactionId}`,
+        name: buyer.name || 'International Buyer',
+        document: String(buyer.document || '').replace(/\D/g, ''),
+        email: buyer.email || 'buyer@hotmart.com',
+        phone: buyer.checkout_phone || '',
+        zipCode: buyer.address?.zipcode || '',
+        street: buyer.address?.address || '',
+        number: buyer.address?.number || 'S/N',
+        complement: buyer.address?.complement || '',
+        neighborhood: buyer.address?.neighborhood || '',
+        city: buyer.address?.city || (isInternational ? 'EXTERIOR' : 'São Paulo'),
+        state: isInternational ? 'EX' : (buyer.address?.state || 'SP'),
+        country: countryCode.length === 2 ? countryCode : isInternational ? 'US' : 'BR',
+        isInternational,
+      };
+
+      const existingSale = salesRef.current.find(
+        s => s.externalSaleId === transactionId || s.id === `sale_hm_${transactionId}`
+      );
+      if (existingSale) return;
+
+      const saleId = `sale_hm_${transactionId}`;
+      const invId = `inv_hm_${transactionId}`;
+      const taxes = calculateTaxes(amountBrl, activeComp);
+      const invoiceNum = (20260000001 + invoicesRef.current.length).toString();
+      const cfop = isEbook ? resolveCfopForInvoice(customerObj, isInternational, activeComp) : undefined;
+
+      const newSale: Sale = {
+        id: saleId,
+        externalSaleId: transactionId,
+        platform: 'hotmart',
+        productName,
+        productId,
+        productCategory: category,
+        amount: amountBrl,
+        originalAmount: origValue,
+        originalCurrency: currency,
+        exchangeRate: fallbackFx,
+        isInternational,
+        paymentMethod,
+        installments: Number(purchase.payment?.installments_number || 1),
+        status: 'approved',
+        createdAt: formattedDate,
+        paidAt: formattedDate,
+        warrantyExpiresAt: formattedWarranty,
+        customer: customerObj,
+        invoiceId: invId,
+        invoiceStatus: 'PENDENTE',
+      };
+
+      const newInvoice: FiscalInvoice = {
+        id: invId,
+        number: invoiceNum,
+        series: isEbook ? (activeComp.nfeSeries || '2') : (activeComp.dpsSeries || '2'),
+        rpsNumber: String((isEbook ? (activeComp.nextNfeNumber || 1) : (activeComp.nextDpsNumber || 1)) + invoicesRef.current.length),
+        verificationCode: 'PENDENTE',
+        accessKey: '',
+        saleId,
+        platform: 'hotmart',
+        model: isEbook ? 'NF-e' : 'NFS-e',
+        productId,
+        productCategory: category,
+        isInternational,
+        originalCurrency: currency,
+        originalAmount: origValue,
+        exchangeRate: fallbackFx,
+        cfop,
+        ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
+        status: 'PENDENTE',
+        issuedAt: formattedDate,
+        scheduledFor: `${formattedWarranty} (Aguardando Transmissão)`,
+        customer: customerObj,
+        productName,
+        description: isEbook
+          ? `E-book Digital (${isInternational ? 'Exportação' : 'Nacional'} — Imune Art. 150, VI, d CF/88): ${productName}`
+          : `Curso, treinamento e material educacional digital (${isInternational ? 'Exportação de Serviço' : 'Nacional'}): ${productName}`,
+        serviceCode: activeComp.serviceCode || '080201',
+        cnae: isEbook ? '4761-0/01' : (activeComp.cnaePrincipal || '8599-6/04'),
+        grossAmount: amountBrl,
+        netAmount: Number((amountBrl - taxes.totalTax).toFixed(2)),
+        taxes,
+        emailSent: false,
+      };
+
+      setSales(prev => [newSale, ...prev]);
+      setInvoices(prev => [newInvoice, ...prev]);
+
+      updatePlatform('hotmart', {
+        enabled: true,
+        totalSalesProcessed: (hmPlatform?.totalSalesProcessed || 0) + 1,
+        lastSync: formattedDate,
+      });
+    } catch (err) {
+      console.error('Erro ao processar webhook da Hotmart:', err);
+    }
+  };
+
+  const syncHotmartSales = async (override?: {
+    clientId?: string;
+    clientSecret?: string;
+    basicToken?: string;
+    startDate?: string;
+    endDate?: string;
+  }): Promise<{ success: boolean; totalFetched: number; addedCount: number; error?: string }> => {
+    const hmPlatform = platformsRef.current.find(p => p.id === 'hotmart');
+    const effClientId = override?.clientId?.trim() || hmPlatform?.clientId?.trim() || '';
+    const effClientSecret = override?.clientSecret?.trim() || hotmartSecretMem.trim() || '';
+    const effBasicToken = override?.basicToken?.trim() || hotmartBasicMem.trim() || '';
+    const effStartDate = override?.startDate?.trim() || hmPlatform?.integrationStartDate || undefined;
+
+    if (override?.clientSecret?.trim()) {
+      setHotmartSecretMem(override.clientSecret.trim());
+    }
+    if (override?.basicToken?.trim()) {
+      setHotmartBasicMem(override.basicToken.trim());
+    }
+
+    setIsSyncingHotmart(true);
+    setHotmartSyncError(null);
+
+    try {
+      const apiRes = await syncHotmartSalesFromApi({
+        clientId: effClientId || undefined,
+        clientSecret: effClientSecret || undefined,
+        basicToken: effBasicToken || undefined,
+        startDate: effStartDate,
+        endDate: override?.endDate,
+      });
+
+      if (!apiRes.success) {
+        const errMsg = apiRes.error || 'Não foi possível sincronizar as vendas reais da Hotmart.';
+        setHotmartSyncError(errMsg);
+        return { success: false, totalFetched: 0, addedCount: 0, error: errMsg };
+      }
+
+      const warrantyDays = hmPlatform?.warrantyDays ?? 7;
+      let addedCount = 0;
+      const realSalesList = apiRes.sales;
+
+      setSales(prevSales => {
+        const existingMap = new Map<string, Sale>();
+        prevSales.forEach(s => existingMap.set(s.externalSaleId.toUpperCase(), s));
+
+        const nextSales: Sale[] = [];
+        const seenRefs = new Set<string>();
+
+        for (const item of realSalesList) {
+          const refKey = item.reference.toUpperCase();
+          seenRefs.add(refKey);
+          const existing = existingMap.get(refKey);
+          const category = getProductFiscalCategory(item.productName, item.productId);
+
+          const baseDate = new Date(item.paidAt.replace(' ', 'T'));
+          const warrantyDt = Number.isNaN(baseDate.getTime()) ? new Date() : new Date(baseDate.getTime());
+          warrantyDt.setDate(warrantyDt.getDate() + warrantyDays);
+          const formattedWarranty = `${warrantyDt.getFullYear()}-${String(warrantyDt.getMonth() + 1).padStart(2, '0')}-${String(warrantyDt.getDate()).padStart(2, '0')} 23:59:59`;
+
+          const isCanceledOrReversed =
+            item.status === 'refunded' ||
+            item.status === 'chargedback' ||
+            item.status === 'refused';
+          const mappedStatus: Sale['status'] =
+            item.status === 'refunded' || item.status === 'chargedback'
+              ? 'refunded'
+              : item.status === 'refused'
+              ? 'cancelled'
+              : item.status === 'approved'
+              ? 'approved'
+              : 'pending';
+
+          const customerObj = {
+            id: item.customer.id,
+            name: item.customer.name,
+            document: item.customer.document,
+            email: item.customer.email,
+            phone: item.customer.phone,
+            zipCode: item.customer.zipCode || existing?.customer.zipCode || '',
+            street: item.customer.street || existing?.customer.street || '',
+            number: item.customer.number || existing?.customer.number || '',
+            complement: item.customer.complement || existing?.customer.complement || '',
+            neighborhood: item.customer.neighborhood || existing?.customer.neighborhood || '',
+            city: item.customer.city || existing?.customer.city || (item.isInternational ? 'EXTERIOR' : 'Não informado'),
+            state: item.isInternational ? 'EX' : (item.customer.state || existing?.customer.state || ''),
+            country: item.customer.country || (item.isInternational ? 'US' : 'BR'),
+            isInternational: item.isInternational,
+          };
+
+          if (existing) {
+            nextSales.push({
+              ...existing,
+              productName: item.productName,
+              productId: item.productId,
+              productCategory: category,
+              amount: item.amount,
+              originalAmount: item.originalAmount,
+              originalCurrency: item.originalCurrency,
+              exchangeRate: item.exchangeRate,
+              isInternational: item.isInternational,
+              paymentMethod: item.paymentMethod,
+              installments: item.installments,
+              status: mappedStatus,
+              createdAt: item.createdAt,
+              paidAt: item.paidAt,
+              customer: customerObj,
+            });
+          } else {
+            addedCount += 1;
+            const saleId = `sale_hm_${item.externalId || item.reference}`;
+            const invId = `inv_hm_${item.externalId || item.reference}`;
+            nextSales.push({
+              id: saleId,
+              externalSaleId: item.reference,
+              platform: 'hotmart',
+              productName: item.productName,
+              productId: item.productId,
+              productCategory: category,
+              amount: item.amount,
+              originalAmount: item.originalAmount,
+              originalCurrency: item.originalCurrency,
+              exchangeRate: item.exchangeRate,
+              isInternational: item.isInternational,
+              paymentMethod: item.paymentMethod,
+              installments: item.installments,
+              status: mappedStatus,
+              createdAt: item.createdAt,
+              paidAt: item.paidAt,
+              warrantyExpiresAt: formattedWarranty,
+              customer: customerObj,
+              invoiceId: invId,
+              invoiceStatus: isCanceledOrReversed ? 'CANCELADA' : 'PENDENTE',
+            });
+          }
+        }
+
+        for (const old of prevSales) {
+          if (!seenRefs.has(old.externalSaleId.toUpperCase())) {
+            nextSales.push(old);
+          }
+        }
+
+        const sortedSales = nextSales.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        salesRef.current = sortedSales;
+        return sortedSales;
+      });
+
+      setInvoices(prevInvoices => {
+        const existingBySaleId = new Map<string, FiscalInvoice>();
+        prevInvoices.forEach(inv => existingBySaleId.set(inv.saleId, inv));
+
+        const nextInvoices: FiscalInvoice[] = [];
+        const seenSaleIds = new Set<string>();
+        let nextSeq = prevInvoices.length;
+
+        for (const item of realSalesList) {
+          const saleId = `sale_hm_${item.externalId || item.reference}`;
+          const invId = `inv_hm_${item.externalId || item.reference}`;
+          seenSaleIds.add(saleId);
+          const existing = existingBySaleId.get(saleId);
+          const activeComp = companyRef.current;
+          const taxes = calculateTaxes(item.amount, activeComp);
+          const isRefundOrCancel =
+            item.status === 'refunded' ||
+            item.status === 'chargedback' ||
+            item.status === 'refused';
+          const category = getProductFiscalCategory(item.productName, item.productId);
+          const isEbook = category === 'EBOOK';
+
+          const customerObj = {
+            id: item.customer.id,
+            name: item.customer.name,
+            document: item.customer.document,
+            email: item.customer.email,
+            phone: item.customer.phone,
+            zipCode: item.customer.zipCode || existing?.customer.zipCode || '',
+            street: item.customer.street || existing?.customer.street || '',
+            number: item.customer.number || existing?.customer.number || '',
+            complement: item.customer.complement || existing?.customer.complement || '',
+            neighborhood: item.customer.neighborhood || existing?.customer.neighborhood || '',
+            city: item.customer.city || existing?.customer.city || (item.isInternational ? 'EXTERIOR' : 'Não informado'),
+            state: item.isInternational ? 'EX' : (item.customer.state || existing?.customer.state || ''),
+            country: item.customer.country || (item.isInternational ? 'US' : 'BR'),
+            isInternational: item.isInternational,
+          };
+          const cfop = isEbook ? resolveCfopForInvoice(customerObj, item.isInternational, activeComp) : undefined;
+
+          if (existing) {
+            // Preserve authorized fields until official cancellation completes automatically
+            if (existing.status === 'EMITIDA' || existing.chaveAcessoNacional) {
+              nextInvoices.push(existing);
+            } else {
+              nextInvoices.push({
+                ...existing,
+                model: isEbook ? 'NF-e' : 'NFS-e',
+                productId: item.productId,
+                productCategory: category,
+                isInternational: item.isInternational,
+                originalCurrency: item.originalCurrency,
+                originalAmount: item.originalAmount,
+                exchangeRate: item.exchangeRate,
+                cfop,
+                ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
+                productName: item.productName,
+                description: isEbook
+                  ? `E-book Digital (${item.isInternational ? 'Exportação' : 'Nacional'} — Imune Art. 150, VI, d CF/88): ${item.productName}`
+                  : `Curso, treinamento e material educacional digital (${item.isInternational ? 'Exportação de Serviço' : 'Nacional'}): ${item.productName}`,
+                serviceCode: activeComp.serviceCode || '080201',
+                cnae: isEbook ? '4761-0/01' : (activeComp.cnaePrincipal || '8599-6/04'),
+                grossAmount: item.amount,
+                netAmount: Number((item.amount - taxes.totalTax).toFixed(2)),
+                taxes,
+                status: isRefundOrCancel ? 'CANCELADA' : existing.status,
+                customer: customerObj,
+              });
+            }
+          } else {
+            nextSeq += 1;
+            const invoiceNum = (20260000000 + nextSeq).toString();
+            const baseDate = new Date(item.paidAt.replace(' ', 'T'));
+            const warrantyDt = Number.isNaN(baseDate.getTime()) ? new Date() : new Date(baseDate.getTime());
+            warrantyDt.setDate(warrantyDt.getDate() + warrantyDays);
+            const formattedWarranty = `${warrantyDt.getFullYear()}-${String(warrantyDt.getMonth() + 1).padStart(2, '0')}-${String(warrantyDt.getDate()).padStart(2, '0')} 23:59:59`;
+
+            nextInvoices.push({
+              id: invId,
+              number: invoiceNum,
+              series: isEbook ? (activeComp.nfeSeries || '2') : (activeComp.dpsSeries || '2'),
+              rpsNumber: String((isEbook ? (activeComp.nextNfeNumber || 1) : (activeComp.nextDpsNumber || 1)) + nextSeq - 1),
+              verificationCode: 'PENDENTE',
+              accessKey: '',
+              saleId,
+              platform: 'hotmart',
+              model: isEbook ? 'NF-e' : 'NFS-e',
+              productId: item.productId,
+              productCategory: category,
+              isInternational: item.isInternational,
+              originalCurrency: item.originalCurrency,
+              originalAmount: item.originalAmount,
+              exchangeRate: item.exchangeRate,
+              cfop,
+              ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
+              status: isRefundOrCancel ? 'CANCELADA' : 'PENDENTE',
+              issuedAt: item.paidAt,
+              scheduledFor: `${formattedWarranty} (Aguardando Transmissão)`,
+              customer: customerObj,
+              productName: item.productName,
+              description: isEbook
+                ? `E-book Digital (${item.isInternational ? 'Exportação' : 'Nacional'} — Imune Art. 150, VI, d CF/88): ${item.productName}`
+                : `Curso, treinamento e material educacional digital (${item.isInternational ? 'Exportação de Serviço' : 'Nacional'}): ${item.productName}`,
+              serviceCode: activeComp.serviceCode || '080201',
+              cnae: isEbook ? '4761-0/01' : (activeComp.cnaePrincipal || '8599-6/04'),
+              grossAmount: item.amount,
+              netAmount: Number((item.amount - taxes.totalTax).toFixed(2)),
+              taxes,
+              emailSent: false,
+            });
+          }
+        }
+
+        for (const old of prevInvoices) {
+          if (!seenSaleIds.has(old.saleId)) {
+            nextInvoices.push(old);
+          }
+        }
+
+        const sortedInvoices = nextInvoices.sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
+        invoicesRef.current = sortedInvoices;
+        return sortedInvoices;
+      });
+
+      updatePlatform('hotmart', {
+        enabled: true,
+        totalSalesProcessed: realSalesList.length,
+        lastSync: new Date().toLocaleString('pt-BR'),
+      });
+
+      return {
+        success: true,
+        totalFetched: realSalesList.length,
+        addedCount,
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Erro inesperado ao sincronizar com a API da Hotmart.';
+      setHotmartSyncError(errMsg);
+      return { success: false, totalFetched: 0, addedCount: 0, error: errMsg };
+    } finally {
+      setIsSyncingHotmart(false);
     }
   };
 
@@ -1704,7 +2596,8 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (autoFailedIdsRef.current.has(inv.id)) return false;
 
         const docDigits = (inv.customer?.document || '').replace(/\D/g, '');
-        if (docDigits.length !== 11 && docDigits.length !== 14) return false;
+        const isIntlInvoice = Boolean(inv.isInternational || inv.customer?.isInternational);
+        if (!isIntlInvoice && docDigits.length !== 11 && docDigits.length !== 14) return false;
 
         const platform = platformById.get(inv.platform);
         if (!platform || !platform.enabled) return false;
@@ -1787,16 +2680,16 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ...prev,
       isRunning: true,
       lastMessage:
-        isManual && hasKiwifySecret
-          ? 'Consultando vendas e estornos recentes na Kiwify e verificando fila...'
+        isManual && (hasKiwifySecret || hasHotmartSecret)
+          ? 'Consultando vendas e estornos recentes nas plataformas e verificando fila...'
           : 'Verificando fila de notas elegíveis...',
     }));
 
-    let syncSummaryNote = '';
+    const syncNotes: string[] = [];
 
     try {
-      // On manual click, fetch recent Kiwify sales/refunds first so new approvals or refunds enter the queue immediately
-      if (isManual && hasKiwifySecret) {
+      // On manual click, fetch recent Kiwify & Hotmart sales/refunds first so new approvals or refunds enter the queue immediately
+      if (isManual && (hasKiwifySecret || hasHotmartSecret)) {
         const now = new Date();
         const maxLookback = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
         const defaultLookback = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
@@ -1806,19 +2699,35 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ? cutoffDt
             : defaultLookback;
 
-        const syncRes = await syncKiwifySales({
-          startDate: getLocalIsoDay(syncFrom),
-          endDate: getLocalIsoDay(now),
-        });
+        if (hasKiwifySecret) {
+          const syncRes = await syncKiwifySales({
+            startDate: getLocalIsoDay(syncFrom),
+            endDate: getLocalIsoDay(now),
+          });
+          if (syncRes.success) {
+            syncNotes.push(`Kiwify: ${syncRes.totalFetched} venda(s), ${syncRes.addedCount} nova(s)`);
+          } else if (syncRes.error) {
+            syncNotes.push(`aviso Kiwify: ${syncRes.error}`);
+          }
+        }
+
+        if (hasHotmartSecret) {
+          const hmRes = await syncHotmartSales({
+            startDate: getLocalIsoDay(syncFrom),
+            endDate: getLocalIsoDay(now),
+          });
+          if (hmRes.success) {
+            syncNotes.push(`Hotmart: ${hmRes.totalFetched} venda(s), ${hmRes.addedCount} nova(s)`);
+          } else if (hmRes.error) {
+            syncNotes.push(`aviso Hotmart: ${hmRes.error}`);
+          }
+        }
+
         // Allow React to flush state updates before evaluating the queue
         await new Promise(resolve => setTimeout(resolve, 100));
-
-        if (syncRes.success) {
-          syncSummaryNote = ` (Kiwify conferida: ${syncRes.totalFetched} venda(s) recentes, ${syncRes.addedCount} nova(s))`;
-        } else if (syncRes.error) {
-          syncSummaryNote = ` (aviso Kiwify: ${syncRes.error})`;
-        }
       }
+
+      const syncSummaryNote = syncNotes.length > 0 ? ` (${syncNotes.join(' | ')})` : '';
 
       const pendingCancels = getEligibleAutoCancelInvoices();
       const initialQueue = companyRef.current.autoTransmitEnabled
@@ -1932,11 +2841,12 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           continue;
         }
 
+        const docLabel = freshInv.model === 'NF-e' ? 'NF-e 55 (SEFAZ-SC)' : 'NFS-e';
         setAutoTransmitState(prev => ({
           ...prev,
           currentInvoiceId: freshInv.id,
           currentCustomerName: freshInv.customer.name,
-          lastMessage: `Transmitindo automaticamente NFS-e para ${freshInv.customer.name}...`,
+          lastMessage: `Transmitindo automaticamente ${docLabel} para ${freshInv.customer.name}...`,
         }));
 
         try {
@@ -1951,7 +2861,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               ...prev,
               transmittedSessionCount: prev.transmittedSessionCount + 1,
               lastRunAt: new Date().toLocaleTimeString('pt-BR'),
-              lastMessage: `NFS-e #${res.officialNumber} autorizada automaticamente para ${freshInv.customer.name}!`,
+              lastMessage: `${docLabel} #${res.officialNumber} autorizada automaticamente para ${freshInv.customer.name}!`,
             }));
           } else {
             autoFailedIdsRef.current.add(freshInv.id);
@@ -1959,7 +2869,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               ...prev,
               failedSessionCount: prev.failedSessionCount + 1,
               lastRunAt: new Date().toLocaleTimeString('pt-BR'),
-              lastMessage: `Rejeitada para ${freshInv.customer.name}: ${res.message}`,
+              lastMessage: `Rejeitada (${docLabel}) para ${freshInv.customer.name}: ${res.message}`,
             }));
           }
         } catch (err: any) {
@@ -1968,7 +2878,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             ...prev,
             failedSessionCount: prev.failedSessionCount + 1,
             lastRunAt: new Date().toLocaleTimeString('pt-BR'),
-            lastMessage: `Erro ao transmitir para ${freshInv.customer.name}: ${err?.message || 'falha inesperada'}`,
+            lastMessage: `Erro ao transmitir ${docLabel} para ${freshInv.customer.name}: ${err?.message || 'falha inesperada'}`,
           }));
         }
 
@@ -2048,21 +2958,26 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     platforms,
   ]);
 
-  // Periodic background Kiwify sync (last 30 days every 2 minutes) to detect both new approved sales AND late refunds/chargebacks
+  // Periodic background Kiwify & Hotmart sync (last 30 days every 2 minutes) to detect both new approved sales AND late refunds/chargebacks
   useEffect(() => {
-    if (!hasHydratedIdb || !company.autoTransmitEnabled || !hasKiwifySecret) return;
+    if (!hasHydratedIdb || !company.autoTransmitEnabled || (!hasKiwifySecret && !hasHotmartSecret)) return;
 
     const runIncrementalSync = () => {
       const now = new Date();
       const start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       const startIso = getLocalIsoDay(start);
       const endIso = getLocalIsoDay(now);
-      void syncKiwifySales({ startDate: startIso, endDate: endIso });
+      if (hasKiwifySecret) {
+        void syncKiwifySales({ startDate: startIso, endDate: endIso });
+      }
+      if (hasHotmartSecret) {
+        void syncHotmartSales({ startDate: startIso, endDate: endIso });
+      }
     };
 
     const interval = setInterval(runIncrementalSync, 2 * 60 * 1000);
     return () => clearInterval(interval);
-  }, [hasHydratedIdb, company.autoTransmitEnabled, hasKiwifySecret]);
+  }, [hasHydratedIdb, company.autoTransmitEnabled, hasKiwifySecret, hasHotmartSecret]);
 
   const closeMonth = (year: number, month: number) => {
     const now = new Date();
@@ -2089,6 +3004,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       localStorage.removeItem(STORAGE_KEYS.SALES);
       localStorage.removeItem(STORAGE_KEYS.INVOICES);
       localStorage.removeItem(STORAGE_KEYS.CLOSINGS);
+      localStorage.removeItem(STORAGE_KEYS.PRODUCT_RULES);
     } catch {
       // ignore
     }
@@ -2096,6 +3012,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     void deleteAppData(STORAGE_KEYS.INVOICES);
     setCompany(initialCompanySettings);
     setPlatforms(initialPlatforms);
+    setProductRules({});
     const { sales, invoices } = generateInitialInvoices();
     setSales(sales);
     setInvoices(invoices);
@@ -2135,6 +3052,17 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         kiwifySecretValue: kiwifySecretMem,
         kiwifySyncError,
         setKiwifySecretMem,
+        isSyncingHotmart,
+        hotmartServerConfigured,
+        hasHotmartSecret,
+        hotmartSecretValue: hotmartSecretMem,
+        hotmartBasicValue: hotmartBasicMem,
+        hotmartSyncError,
+        setHotmartSecretMem,
+        setHotmartBasicMem,
+        productRules,
+        getProductFiscalCategory,
+        setProductFiscalCategory,
         autoTransmitState,
         runAutoTransmitNow,
         clearAutoTransmitFailures,
@@ -2147,10 +3075,13 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         consultInvoiceSefin,
         downloadOfficialDanfsePdf,
         testSefinMtls,
+        testSefazNfeStatus,
         simulateSale,
         simulateRefund,
         processKiwifyWebhook,
+        processHotmartWebhook,
         syncKiwifySales,
+        syncHotmartSales,
         updateSaleAndInvoice,
         closeMonth,
         resetToDefault,

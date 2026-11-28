@@ -14,7 +14,15 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
     kiwifyServerConfigured,
     kiwifySecretValue,
     setKiwifySecretMem,
+    hotmartServerConfigured,
+    hotmartSecretValue,
+    hotmartBasicValue,
+    setHotmartSecretMem,
+    setHotmartBasicMem,
   } = useFiscal();
+
+  const isKiwify = platform.id === 'kiwify';
+  const isHotmart = platform.id === 'hotmart';
 
   const [enabled, setEnabled] = useState(platform.enabled);
   const [invoiceModel, setInvoiceModel] = useState<InvoiceModel>(platform.invoiceModel);
@@ -24,8 +32,12 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
 
   // Parameters
   const [clientId, setClientId] = useState(platform.clientId || '');
-  const [clientSecret, setClientSecret] = useState(platform.id === 'kiwify' ? kiwifySecretValue : '');
+  const [clientSecret, setClientSecret] = useState(
+    isKiwify ? kiwifySecretValue : isHotmart ? hotmartSecretValue : ''
+  );
+  const [basicToken, setBasicToken] = useState(isHotmart ? hotmartBasicValue : '');
   const [showSecret, setShowSecret] = useState(false);
+  const [showBasic, setShowBasic] = useState(false);
   const [accountId, setAccountId] = useState(platform.accountId || '');
   const [includeInterest, setIncludeInterest] = useState(platform.includeInterestInValue);
   const [email, setEmail] = useState(platform.notificationEmail || 'campeao.mkt.user@gmail.com');
@@ -34,10 +46,10 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
 
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
-  // Compute live absolute webhook URL so external platforms like Kiwify can reach the applet
-  const liveWebhookUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}/api/webhooks/${platform.id}`
-    : platform.webhookUrl;
+  const liveWebhookUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/webhooks/${platform.id}`
+      : platform.webhookUrl;
 
   const handleCopyWebhook = () => {
     navigator.clipboard.writeText(liveWebhookUrl);
@@ -46,8 +58,16 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
   };
 
   const handleSave = () => {
-    if (platform.id === 'kiwify' && clientSecret.trim()) {
+    if (isKiwify && clientSecret.trim()) {
       setKiwifySecretMem(clientSecret.trim());
+    }
+    if (isHotmart) {
+      if (clientSecret.trim()) {
+        setHotmartSecretMem(clientSecret.trim());
+      }
+      if (basicToken.trim()) {
+        setHotmartBasicMem(basicToken.trim());
+      }
     }
 
     updatePlatform(platform.id, {
@@ -81,11 +101,15 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center font-bold text-sm">
-              {platform.id === 'kiwify' ? '🥝' : platform.id === 'hotmart' ? '🔥' : '⚡'}
+              {isKiwify ? '🥝' : isHotmart ? '🔥' : '⚡'}
             </div>
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-bold text-slate-800">{platform.name}</h2>
-              <span className="text-slate-400 text-xs">✏️</span>
+              {isHotmart && (
+                <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-bold text-[10px]">
+                  Internacional (USD) + Brasil
+                </span>
+              )}
             </div>
           </div>
           <button
@@ -116,13 +140,16 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
           {/* Qual modelo de nota fiscal? */}
           <div className="space-y-2">
             <div className="flex items-center gap-1.5 font-semibold text-slate-800 text-sm">
-              <span>Qual modelo de nota fiscal?</span>
+              <span>Modelo de nota fiscal padrão</span>
               <Info className="w-4 h-4 text-slate-400" />
             </div>
+            <p className="text-[11px] text-slate-500">
+              Na aba <strong>Produtos</strong> você pode definir individualmente cada produto como <strong>Curso (NFS-e)</strong> ou <strong>E-book (NF-e Modelo 55)</strong> — essa escolha tem prioridade automática.
+            </p>
             <div className="space-y-2 pl-1">
               {[
-                { value: 'NFS-e', label: 'NFS-e (Nota de Serviços - Cursos, Infoprodutos, Assinaturas)' },
-                { value: 'NF-e', label: 'NF-e (Nota de Produto Físico / E-commerce)' },
+                { value: 'NFS-e', label: 'NFS-e (Cursos / Vídeo Aulas — Sefin Nacional)' },
+                { value: 'NF-e', label: 'NF-e Modelo 55 (E-books / Livros Digitais — SEFAZ-SC)' },
                 { value: 'Split', label: 'Split (Divisão com Co-produtores / Afiliados)' },
               ].map(opt => (
                 <label key={opt.value} className="flex items-center gap-3 cursor-pointer select-none">
@@ -179,7 +206,7 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
 
           {/* Cancelar nota fiscal quando houver um reembolso? */}
           <div className="flex items-center justify-between">
-            <span className="font-medium text-slate-700">Cancelar nota fiscal quando houver um reembolso?</span>
+            <span className="font-medium text-slate-700">Cancelar nota fiscal quando houver um reembolso/chargeback?</span>
             <label className="relative inline-flex items-center cursor-pointer">
               <input
                 type="checkbox"
@@ -192,18 +219,32 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
           </div>
 
           {/* Instructions Box */}
-          <div className="p-4 rounded-xl bg-[#e6f4fe] border border-[#bae6fd] text-slate-700 space-y-2 text-xs">
-            <p className="font-semibold text-sky-950">
-              Para habilitar a integração com a {platform.name}, siga os passos abaixo:
-            </p>
-            <ol className="list-decimal list-inside space-y-1 text-sky-900 leading-relaxed">
-              <li>No Dashboard da {platform.name}, acesse o menu <strong>Apps &gt; API</strong>;</li>
-              <li>Clique no botão <strong>Criar API Key</strong>;</li>
-              <li>No campo Nome digite <strong>TributoFlow</strong>;</li>
-              <li>Na sessão <strong>Endpoints</strong> selecione apenas os endpoints <strong>Relatórios, Vendas, Reembolsar vendas e Webhooks</strong>;</li>
-              <li>Cole as credenciais nos campos abaixo.</li>
-            </ol>
-          </div>
+          {isHotmart ? (
+            <div className="p-4 rounded-xl bg-orange-50 border border-orange-200 text-slate-700 space-y-2 text-xs">
+              <p className="font-semibold text-orange-950">
+                Como obter suas credenciais reais da Hotmart (API + Webhook):
+              </p>
+              <ol className="list-decimal list-inside space-y-1 text-orange-900 leading-relaxed">
+                <li>No painel da Hotmart, acesse <strong>Ferramentas &gt; Credenciais da API (Hotmart Developers)</strong>;</li>
+                <li>Clique em <strong>Criar Credencial</strong>, marque <strong>API Hotmart</strong> e copie <strong>Client ID</strong>, <strong>Client Secret</strong> e <strong>Basic</strong>;</li>
+                <li>Cole abaixo (salvo criptografado no navegador);</li>
+                <li>Opcional: em <strong>Ferramentas &gt; Webhook (API e Notificações)</strong>, cole a URL de Webhook abaixo marcando Compra Aprovada, Reembolsada, Cancelada e Chargeback.</li>
+              </ol>
+            </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-[#e6f4fe] border border-[#bae6fd] text-slate-700 space-y-2 text-xs">
+              <p className="font-semibold text-sky-950">
+                Para habilitar a integração com a {platform.name}, siga os passos abaixo:
+              </p>
+              <ol className="list-decimal list-inside space-y-1 text-sky-900 leading-relaxed">
+                <li>No Dashboard da {platform.name}, acesse o menu <strong>Apps &gt; API</strong>;</li>
+                <li>Clique no botão <strong>Criar API Key</strong>;</li>
+                <li>No campo Nome digite <strong>TributoFlow</strong>;</li>
+                <li>Na sessão <strong>Endpoints</strong> selecione apenas os endpoints <strong>Relatórios, Vendas, Reembolsar vendas e Webhooks</strong>;</li>
+                <li>Cole as credenciais nos campos abaixo.</li>
+              </ol>
+            </div>
+          )}
 
           {/* Parameters Section */}
           <div className="pt-2 border-t border-slate-100 space-y-4">
@@ -221,7 +262,11 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
                 type="text"
                 value={clientId}
                 onChange={e => setClientId(e.target.value)}
-                placeholder="Ex: cb4871c1-cdc7-4b85-a27c-4e89ef5557fb"
+                placeholder={
+                  isHotmart
+                    ? 'Cole o Client ID da Hotmart Developers'
+                    : 'Ex: cb4871c1-cdc7-4b85-a27c-4e89ef5557fb'
+                }
                 className="w-full px-3.5 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#2c0853] text-slate-800 font-mono text-xs"
               />
             </div>
@@ -232,7 +277,7 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
                 <label className="block text-slate-700 font-medium">
                   <span className="text-red-500">*</span> Client Secret
                 </label>
-                {platform.id === 'kiwify' && kiwifyServerConfigured && (
+                {((isKiwify && kiwifyServerConfigured) || (isHotmart && hotmartServerConfigured)) && (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
                     ✓ Configurado no Servidor (.env Vercel)
                   </span>
@@ -244,9 +289,13 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
                   value={clientSecret}
                   onChange={e => setClientSecret(e.target.value)}
                   placeholder={
-                    platform.id === 'kiwify' && kiwifyServerConfigured
+                    isHotmart
+                      ? hotmartServerConfigured
+                        ? 'Usando HOTMART_CLIENT_SECRET da Vercel (ou cole para sobrescrever)'
+                        : 'Cole o Client Secret gerado na Hotmart Developers'
+                      : isKiwify && kiwifyServerConfigured
                       ? 'Usando KIWIFY_CLIENT_SECRET da Vercel (deixe vazio ou cole para sobrescrever)'
-                      : 'Cole o Client Secret real gerado em Apps > API na Kiwify'
+                      : 'Cole o Client Secret real gerado em Apps > API'
                   }
                   className="w-full px-3.5 py-2 pr-10 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#2c0853] text-slate-800 font-mono text-xs"
                 />
@@ -258,26 +307,50 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
                   {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-              {platform.id === 'kiwify' && (
+              {(isKiwify || isHotmart) && (
                 <p className="text-[11px] text-emerald-700 font-medium mt-1">
                   ✓ Fica salvo automaticamente no cofre criptografado deste navegador — você não precisa preencher de novo ao fechar e abrir o app.
                 </p>
               )}
             </div>
 
-            {/* Account ID */}
-            <div>
-              <label className="block text-slate-700 font-medium mb-1">
-                <span className="text-red-500">*</span> Account ID
-              </label>
-              <input
-                type="text"
-                value={accountId}
-                onChange={e => setAccountId(e.target.value)}
-                placeholder="Ex: 5yDbjPlo1GqwUlO"
-                className="w-full px-3.5 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#2c0853] text-slate-800 font-mono text-xs"
-              />
-            </div>
+            {/* Hotmart Basic Token OR Kiwify Account ID */}
+            {isHotmart ? (
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">
+                  Basic Token (Opcional — gerado junto com Client ID/Secret na Hotmart)
+                </label>
+                <div className="relative">
+                  <input
+                    type={showBasic ? 'text' : 'password'}
+                    value={basicToken}
+                    onChange={e => setBasicToken(e.target.value)}
+                    placeholder="Ex: Basic Y2xpZW50SWQ6Y2xpZW50U2VjcmV0 (opcional se informar ID + Secret)"
+                    className="w-full px-3.5 py-2 pr-10 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#2c0853] text-slate-800 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowBasic(!showBasic)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+                  >
+                    {showBasic ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">
+                  <span className="text-red-500">*</span> Account ID
+                </label>
+                <input
+                  type="text"
+                  value={accountId}
+                  onChange={e => setAccountId(e.target.value)}
+                  placeholder="Ex: 5yDbjPlo1GqwUlO"
+                  className="w-full px-3.5 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#2c0853] text-slate-800 font-mono text-xs"
+                />
+              </div>
+            )}
 
             {/* Incluir juros no valor da venda? */}
             <div>
@@ -335,7 +408,7 @@ export const IntegrationModal: React.FC<IntegrationModalProps> = ({ platform, on
                 className="w-full px-3.5 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#2c0853] text-slate-800"
               />
               <p className="text-[11px] text-slate-400 mt-1">
-                Se configurado para emitir após a garantia, o sistema aguarda esses dias antes de transmitir a nota à prefeitura.
+                Se configurado para emitir após a garantia, o sistema aguarda esses dias antes de transmitir a nota.
               </p>
             </div>
 

@@ -11,6 +11,8 @@ import {
   testSefinConnection,
 } from './api/_lib/sefinNacional.js';
 import { fetchRealKiwifySales, hasServerKiwifyEnv } from './api/_lib/kiwifyApi.js';
+import { transmitNfeToSefaz, cancelNfeOnSefaz, testSefazNfeStatus } from './api/_lib/sefazNfe.js';
+import { fetchRealHotmartSales, hasServerHotmartEnv } from './api/_lib/hotmartApi.js';
 
 async function startServer() {
   const app = express();
@@ -218,6 +220,94 @@ async function startServer() {
         totalFetched: 0,
         sales: [],
         error: err?.message || 'Erro ao sincronizar vendas reais da API da Kiwify.',
+      });
+    }
+  });
+
+  // Real NF-e Modelo 55 (SEFAZ-SC / SVRS) transmission, cancellation, and status diagnostic
+  app.post('/api/nfe/transmit', async (req: Request, res: Response) => {
+    try {
+      const { nfeInput, pfxBase64, certPassword } = req.body || {};
+      if (!nfeInput || typeof nfeInput !== 'object') {
+        return res.status(400).json({ success: false, message: 'Dados da NF-e não enviados.' });
+      }
+      const result = await transmitNfeToSefaz(nfeInput, pfxBase64, certPassword);
+      return res.status(200).json(result);
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        httpStatus: 0,
+        errors: [{ codigo: 'NFE_ERR', descricao: err?.message || 'Erro ao transmitir NF-e para SEFAZ-SC.' }],
+        message: err?.message || 'Erro ao transmitir NF-e para SEFAZ-SC.',
+      });
+    }
+  });
+
+  app.post('/api/nfe/cancel', async (req: Request, res: Response) => {
+    try {
+      const { chaveAcesso, protocol, cnpjAutor, justificativa, environment, pfxBase64, certPassword } = req.body || {};
+      if (typeof chaveAcesso !== 'string' || !chaveAcesso.trim()) {
+        return res.status(400).json({ success: false, message: 'Chave de acesso da NF-e é obrigatória.' });
+      }
+      const result = await cancelNfeOnSefaz({
+        chaveAcesso,
+        protocol: String(protocol || ''),
+        cnpjAutor: String(cnpjAutor || ''),
+        justificativa: String(justificativa || 'Cancelamento automatico por estorno ou reembolso da venda'),
+        environment: environment === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO',
+        pfxBase64,
+        certPassword,
+      });
+      return res.status(200).json(result);
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        httpStatus: 0,
+        errors: [{ codigo: 'NFE_CANCEL_ERR', descricao: err?.message || 'Erro ao cancelar NF-e na SEFAZ-SC.' }],
+        message: err?.message || 'Erro ao cancelar NF-e na SEFAZ-SC.',
+      });
+    }
+  });
+
+  app.post('/api/nfe/test-status', async (req: Request, res: Response) => {
+    try {
+      const { environment, pfxBase64, certPassword } = req.body || {};
+      const result = await testSefazNfeStatus({
+        environment: environment === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO',
+        pfxBase64,
+        certPassword,
+      });
+      return res.status(200).json(result);
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        httpStatus: 0,
+        message: err?.message || 'Erro ao consultar status da SEFAZ-SC (SVRS).',
+      });
+    }
+  });
+
+  // Real Hotmart Developers API v1 status & sync
+  app.get('/api/hotmart/status', (_req: Request, res: Response) => {
+    return res.status(200).json({ configured: hasServerHotmartEnv() });
+  });
+
+  app.post('/api/hotmart/sync', async (req: Request, res: Response) => {
+    try {
+      const { clientId, clientSecret, basicToken, startDate, endDate } = req.body || {};
+      const result = await fetchRealHotmartSales({
+        credentials: { clientId, clientSecret, basicToken },
+        startDate: typeof startDate === 'string' ? startDate : undefined,
+        endDate: typeof endDate === 'string' ? endDate : undefined,
+      });
+      return res.status(200).json(result);
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        source: 'hotmart_developers_api',
+        totalFetched: 0,
+        sales: [],
+        error: err?.message || 'Erro ao sincronizar vendas reais da Hotmart.',
       });
     }
   });

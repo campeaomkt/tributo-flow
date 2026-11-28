@@ -32,6 +32,8 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
 
   const env = invoice.environment || company.fiscalEnvironment || 'HOMOLOGACAO';
   const isHomologacao = env === 'HOMOLOGACAO';
+  const isNfe = invoice.model === 'NF-e';
+  const isIntl = Boolean(invoice.isInternational || invoice.customer?.isInternational);
   const displayAccessKey = invoice.chaveAcessoNacional || invoice.accessKey;
   const xmlContent =
     invoice.nfseXmlNacional ||
@@ -40,7 +42,11 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
 
   const portalUrl =
     invoice.municipalUrl ||
-    (isHomologacao
+    (isNfe
+      ? isHomologacao
+        ? 'https://hom.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx'
+        : 'https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx'
+      : isHomologacao
       ? 'https://www.producaorestrita.nfse.gov.br/EmissorNacional'
       : 'https://www.nfse.gov.br/ConsultaPublica');
 
@@ -53,7 +59,7 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
   const handleDownloadXml = () => {
     downloadFile(
       xmlContent,
-      `NFSe_Nacional_${invoice.officialInvoiceNumber || invoice.number}.xml`,
+      `${isNfe ? 'NFe_Modelo55' : 'NFSe_Nacional'}_${invoice.officialInvoiceNumber || invoice.number}.xml`,
       'application/xml'
     );
   };
@@ -210,43 +216,69 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                 </div>
               )}
 
-              {/* Header Nacional */}
+              {/* Header */}
               <div className="border-b border-slate-300 pb-3 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center font-extrabold text-emerald-900 text-xs text-center leading-tight">
-                    NFS-e
-                    <br />
-                    BR
+                  <div
+                    className={`w-12 h-12 rounded-lg border flex items-center justify-center font-extrabold text-xs text-center leading-tight ${
+                      isNfe
+                        ? 'bg-sky-50 border-sky-200 text-sky-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    }`}
+                  >
+                    {isNfe ? (
+                      <>
+                        NF-e
+                        <br />
+                        55
+                      </>
+                    ) : (
+                      <>
+                        NFS-e
+                        <br />
+                        BR
+                      </>
+                    )}
                   </div>
                   <div>
                     <h2 className="font-extrabold text-sm uppercase tracking-wide">
-                      DANFSe — Documento Auxiliar da NFS-e (Padrão Nacional)
+                      {isNfe
+                        ? 'DANFE — Documento Auxiliar da Nota Fiscal Eletrônica (Modelo 55)'
+                        : 'DANFSe — Documento Auxiliar da NFS-e (Padrão Nacional)'}
                     </h2>
                     <p className="text-[11px] text-slate-600">
-                      Sistema Nacional NFS-e (Sefin Nacional) • Município de{' '}
-                      {company.address?.city || 'Anitápolis'} - {company.address?.state || 'SC'}{' '}
-                      (IBGE 4201109)
+                      {isNfe
+                        ? `SEFAZ-SC / SVRS • Inscrição Estadual: ${company.stateRegistration || '264108787'} • ${company.address?.city || 'Anitápolis'}/${company.address?.state || 'SC'}`
+                        : `Sistema Nacional NFS-e (Sefin Nacional) • Município de ${company.address?.city || 'Anitápolis'} - ${company.address?.state || 'SC'} (IBGE 4201109)`}
                     </p>
                     <p className="text-[10px] font-bold text-purple-900 uppercase">
-                      Nota Fiscal de Serviço Eletrônica • Padrão Nacional v1.00
+                      {isNfe
+                        ? `E-book Digital (Imunidade Art. 150, VI, d CF/88)${isIntl ? ' • EXPORTAÇÃO' : ''}`
+                        : `Nota Fiscal de Serviço Eletrônica • Padrão Nacional v1.01${isIntl ? ' • EXPORTAÇÃO DE SERVIÇO' : ''}`}
                     </p>
                   </div>
                 </div>
 
                 <div className="text-right border-l border-slate-300 pl-4 font-mono shrink-0">
                   <p className="text-[10px] text-slate-500 uppercase">
-                    {invoice.status === 'EMITIDA' ? 'Número da NFS-e' : 'Declaração (DPS)'}
+                    {invoice.status === 'EMITIDA'
+                      ? isNfe
+                        ? 'Número da NF-e'
+                        : 'Número da NFS-e'
+                      : isNfe
+                      ? 'NF-e Pendente'
+                      : 'Declaração (DPS)'}
                   </p>
                   <p className="text-base font-extrabold text-slate-900">
                     {invoice.status === 'EMITIDA'
                       ? invoice.officialInvoiceNumber || invoice.number
-                      : `DPS ${invoice.rpsNumber}`}
+                      : `${isNfe ? 'NF-e' : 'DPS'} ${invoice.rpsNumber}`}
                   </p>
                   <p className="text-[10px] text-slate-500">Data e Hora</p>
                   <p className="text-[11px] font-bold">
                     {invoice.authorizedAt || invoice.issuedAt}
                   </p>
-                  <p className="text-[10px] text-slate-500">Status Sefin</p>
+                  <p className="text-[10px] text-slate-500">{isNfe ? 'Status SEFAZ-SC' : 'Status Sefin'}</p>
                   <p className="text-[11px] font-bold text-purple-700">
                     {invoice.status === 'EMITIDA'
                       ? 'Autorizada'
@@ -364,17 +396,38 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                 </p>
               </div>
 
-              {/* Código de Tributação Nacional & CNAE */}
-              <div className="grid grid-cols-2 gap-2 p-2 bg-slate-50 border border-slate-200 text-[11px]">
-                <div>
-                  <span className="text-slate-500">Cód. Tributação Nacional (cTribNac):</span>{' '}
-                  <strong>{invoice.serviceCode || company.serviceCode || '080201'}</strong>
+              {/* Código Fiscal */}
+              {isNfe ? (
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2 p-2 bg-sky-50 border border-sky-200 text-[11px]">
+                  <div>
+                    <span className="text-slate-500">NCM:</span>{' '}
+                    <strong className="font-mono">{invoice.ncm || company.nfeEbookNcm || '49019900'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">CFOP:</span>{' '}
+                    <strong className="font-mono">{invoice.cfop || (isIntl ? '7101' : '5101')}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">CSOSN / Benef.:</span>{' '}
+                    <strong className="font-mono">{company.nfeEbookCsosn || '300'} / {company.nfeEbookBeneficioFiscal || 'SC800001'}</strong>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-slate-500">IBS/CBS:</span>{' '}
+                    <strong className="font-mono">{company.nfeEbookIbsCbsCst || '410'} / {company.nfeEbookIbsCbsClassTrib || '410004'}</strong>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <span className="text-slate-500">CNAE:</span>{' '}
-                  <strong>{invoice.cnae}</strong>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 p-2 bg-slate-50 border border-slate-200 text-[11px]">
+                  <div>
+                    <span className="text-slate-500">Cód. Tributação Nacional (cTribNac):</span>{' '}
+                    <strong>{invoice.serviceCode || company.serviceCode || '080201'}</strong>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-slate-500">CNAE:</span>{' '}
+                    <strong>{invoice.cnae}</strong>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Valores & Tributos */}
               <div className="border border-slate-300 rounded p-3 space-y-2">

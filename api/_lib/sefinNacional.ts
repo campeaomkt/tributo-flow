@@ -44,6 +44,9 @@ export interface DpsInput {
   serviceCode: string; // e.g. "01.07" or "010701"
   effectiveTaxRate: number; // e.g. 6.0
   issRate: number;
+  isInternational?: boolean;
+  originalCurrency?: string; // e.g. 'USD', 'EUR', 'BRL'
+  originalAmount?: number; // original amount in foreign currency
   customer: {
     name: string;
     document: string;
@@ -56,6 +59,8 @@ export interface DpsInput {
     city?: string;
     state?: string;
     ibgeCode?: string;
+    country?: string; // ISO-2 e.g. 'US', 'PT', 'BR'
+    nif?: string; // Foreign tax ID if available
   };
   company: {
     corporateName: string;
@@ -75,6 +80,10 @@ export interface DpsInput {
     ibsCbsIndDest?: string;
     ibsCbsCst?: string;
     ibsCbsClassTrib?: string;
+    // NFS-e Internacional (Exportação de Serviços)
+    nfseExportIbsCbsCst?: string;
+    nfseExportIbsCbsClassTrib?: string;
+    nfseExportIbsCbsIndOp?: string;
     address: {
       city: string;
       state: string;
@@ -465,43 +474,102 @@ export function buildDpsXml(
   // Sefin Nacional rule E0120: <IM> MUST be omitted when the municipality has no CNC NFS-e registration (e.g. Anitápolis/SC)
   const imTag = options?.includeIm && imPrest ? `<IM>${imPrest}</IM>` : '';
 
-  // Customer (Tomador) — TCInfoPessoa exact XSD sequence: <CPF/CNPJ>, <xNome>, <end>, <email>
-  // Sefin Nacional rule E0234: <end> is MANDATORY whenever cIndOp (e.g. 100301) defines IBS incidence at buyer's domicile
-  const customerDocDigits = digitsOnly(input.customer.document);
-  const custCepDigits = digitsOnly(input.customer.zipCode);
-  const companyCepDigits = digitsOnly(input.company.address?.zipCode);
-  const fallbackCep = companyCepDigits.length === 8 ? companyCepDigits : '88475000';
-  const hasRealCustCep = custCepDigits.length === 8 && /^\d{7}$/.test(digitsOnly(input.customer.ibgeCode));
+  // Detect international service exportation (Hotmart USD/foreign buyer)
+  const rawCountry = (input.customer.country || '').trim().toUpperCase();
+  const isExport =
+    Boolean(input.isInternational) ||
+    (rawCountry.length > 0 && rawCountry !== 'BR' && rawCountry !== 'BRA' && rawCountry !== 'BRASIL' && rawCountry !== 'BRAZIL') ||
+    (input.customer.state || '').trim().toUpperCase() === 'EX';
 
-  const tomaCMun = hasRealCustCep ? digitsOnly(input.customer.ibgeCode) : cLocEmi;
-  const tomaCep = hasRealCustCep ? custCepDigits : fallbackCep;
-  const tomaXLgr = escapeXml(input.customer.street || 'NAO INFORMADO').slice(0, 255) || 'NAO INFORMADO';
+  // Customer (Tomador) — TCInfoPessoa exact XSD sequence: <CPF/CNPJ/NIF/cNaoNIF>, <xNome>, <end>, <email>
+  const customerDocDigits = digitsOnly(input.customer.document);
+  const tomaEmailTag = input.customer.email ? `<email>${escapeXml(input.customer.email)}</email>` : '';
+  const tomaXLgr = escapeXml(input.customer.street || (isExport ? 'EXTERIOR' : 'NAO INFORMADO')).slice(0, 255) || 'NAO INFORMADO';
   const tomaNro = escapeXml(input.customer.number || 'SN').slice(0, 60) || 'SN';
   const tomaXCplRaw = escapeXml(input.customer.complement || '').slice(0, 156);
   const tomaXCplTag = tomaXCplRaw ? `<xCpl>${tomaXCplRaw}</xCpl>` : '';
-  const tomaXBairro = escapeXml(input.customer.neighborhood || 'CENTRO').slice(0, 60) || 'CENTRO';
-
-  const tomaEndTag =
-    `<end>` +
-    `<endNac><cMun>${tomaCMun}</cMun><CEP>${tomaCep}</CEP></endNac>` +
-    `<xLgr>${tomaXLgr}</xLgr>` +
-    `<nro>${tomaNro}</nro>` +
-    `${tomaXCplTag}` +
-    `<xBairro>${tomaXBairro}</xBairro>` +
-    `</end>`;
-
-  const tomaEmailTag = input.customer.email ? `<email>${escapeXml(input.customer.email)}</email>` : '';
+  const tomaXBairro = escapeXml(input.customer.neighborhood || (isExport ? 'EXTERIOR' : 'CENTRO')).slice(0, 60) || 'CENTRO';
 
   let tomaTag = '';
-  if (customerDocDigits.length === 14) {
-    tomaTag = `<toma><CNPJ>${customerDocDigits}</CNPJ><xNome>${escapeXml(input.customer.name || 'TOMADOR NAO IDENTIFICADO')}</xNome>${tomaEndTag}${tomaEmailTag}</toma>`;
-  } else if (customerDocDigits.length === 11) {
-    tomaTag = `<toma><CPF>${customerDocDigits}</CPF><xNome>${escapeXml(input.customer.name || 'CONSUMIDOR FINAL')}</xNome>${tomaEndTag}${tomaEmailTag}</toma>`;
+  if (isExport) {
+    const iso2Country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'US';
+    const foreignPostal = escapeXml(input.customer.zipCode || '00000').slice(0, 11) || '00000';
+    const foreignCity = escapeXml(input.customer.city || 'EXTERIOR').slice(0, 60) || 'EXTERIOR';
+    const foreignRegion = escapeXml(input.customer.state && input.customer.state !== 'EX' ? input.customer.state : 'EXTERIOR').slice(0, 60) || 'EXTERIOR';
+    const tomaEndExtTag =
+      `<end>` +
+      `<endExt>` +
+      `<cPais>${iso2Country}</cPais>` +
+      `<cEndPost>${foreignPostal}</cEndPost>` +
+      `<xCidade>${foreignCity}</xCidade>` +
+      `<xEstProvReg>${foreignRegion}</xEstProvReg>` +
+      `</endExt>` +
+      `<xLgr>${tomaXLgr}</xLgr>` +
+      `<nro>${tomaNro}</nro>` +
+      `${tomaXCplTag}` +
+      `<xBairro>${tomaXBairro}</xBairro>` +
+      `</end>`;
+    const nifClean = escapeXml(input.customer.nif || '').slice(0, 40);
+    const idExtTag = nifClean ? `<NIF>${nifClean}</NIF>` : `<cNaoNIF>1</cNaoNIF>`;
+    tomaTag = `<toma>${idExtTag}<xNome>${escapeXml(input.customer.name || 'FOREIGN BUYER').slice(0, 150)}</xNome>${tomaEndExtTag}${tomaEmailTag}</toma>`;
+  } else {
+    // Sefin Nacional rule E0234: <end> is MANDATORY whenever cIndOp (e.g. 100301) defines IBS incidence at buyer's domicile
+    const custCepDigits = digitsOnly(input.customer.zipCode);
+    const companyCepDigits = digitsOnly(input.company.address?.zipCode);
+    const fallbackCep = companyCepDigits.length === 8 ? companyCepDigits : '88475000';
+    const hasRealCustCep = custCepDigits.length === 8 && /^\d{7}$/.test(digitsOnly(input.customer.ibgeCode));
+
+    const tomaCMun = hasRealCustCep ? digitsOnly(input.customer.ibgeCode) : cLocEmi;
+    const tomaCep = hasRealCustCep ? custCepDigits : fallbackCep;
+
+    const tomaEndTag =
+      `<end>` +
+      `<endNac><cMun>${tomaCMun}</cMun><CEP>${tomaCep}</CEP></endNac>` +
+      `<xLgr>${tomaXLgr}</xLgr>` +
+      `<nro>${tomaNro}</nro>` +
+      `${tomaXCplTag}` +
+      `<xBairro>${tomaXBairro}</xBairro>` +
+      `</end>`;
+
+    if (customerDocDigits.length === 14) {
+      tomaTag = `<toma><CNPJ>${customerDocDigits}</CNPJ><xNome>${escapeXml(input.customer.name || 'TOMADOR NAO IDENTIFICADO')}</xNome>${tomaEndTag}${tomaEmailTag}</toma>`;
+    } else if (customerDocDigits.length === 11) {
+      tomaTag = `<toma><CPF>${customerDocDigits}</CPF><xNome>${escapeXml(input.customer.name || 'CONSUMIDOR FINAL')}</xNome>${tomaEndTag}${tomaEmailTag}</toma>`;
+    }
   }
 
   const cTribNac = normalizeCTribNac(input.serviceCode || input.company.serviceCode);
   const xDescServ = escapeXml(input.description || 'Curso, treinamento e material educacional digital').slice(0, 2000);
   const vServ = Number(input.grossAmount || 0).toFixed(2);
+
+  // Comércio Exterior (<comExt>) for NFS-e Internacional (Diego Neves exact settings):
+  // mdPrestacao=4 (Consumo no Exterior), vincPrest=0 (Sem vínculo), mecAFComexP=01 (Nenhum),
+  // mecAFComexT=01 (Nenhum), movTempBens=1 (Não), mdic=0 (Não enviar ao MDIC)
+  const currencyBacenMap: Record<string, string> = {
+    USD: '220',
+    EUR: '978',
+    GBP: '540',
+    CAD: '165',
+    MXN: '741',
+    BRL: '790',
+  };
+  let comExtTag = '';
+  if (isExport) {
+    const origCurr = (input.originalCurrency || 'USD').trim().toUpperCase();
+    const tpMoeda = currencyBacenMap[origCurr] || '220';
+    const vServMoeda = Number(input.originalAmount && input.originalAmount > 0 ? input.originalAmount : input.grossAmount || 0).toFixed(2);
+    comExtTag =
+      `<comExt>` +
+      `<mdPrestacao>4</mdPrestacao>` +
+      `<vincPrest>0</vincPrest>` +
+      `<tpMoeda>${tpMoeda}</tpMoeda>` +
+      `<vServMoeda>${vServMoeda}</vServMoeda>` +
+      `<mecAFComexP>01</mecAFComexP>` +
+      `<mecAFComexT>01</mecAFComexT>` +
+      `<movTempBens>1</movTempBens>` +
+      `<mdic>0</mdic>` +
+      `</comExt>`;
+  }
 
   // Reforma Tributária (IBS / CBS — NFS-e Padrão Nacional v1.01)
   const includeReforma = input.company.reformaTributariaEnabled !== false;
@@ -515,14 +583,26 @@ export function buildDpsXml(
   let ibsCbsTag = '';
   if (includeReforma) {
     const finNFSe = digitsOnly(input.company.ibsCbsFinNfse || '0').slice(0, 1) || '0';
-    const indFinal = input.company.ibsCbsIndFinal === '0' ? '0' : '1';
-    const cIndOpDigits = digitsOnly(input.company.ibsCbsIndOp || '100301');
-    const cIndOp = (cIndOpDigits.length === 6 ? cIndOpDigits : '100301');
+    // Exportação: Uso ou consumo pessoal = Sim (1), cIndOp = 100302, CST = 410, cClassTrib = 410004
+    const indFinal = isExport ? '1' : (input.company.ibsCbsIndFinal === '0' ? '0' : '1');
+    const cIndOpRaw = isExport
+      ? (input.company.nfseExportIbsCbsIndOp || '100302')
+      : (input.company.ibsCbsIndOp || '100301');
+    const cIndOpDigits = digitsOnly(cIndOpRaw);
+    const cIndOp = cIndOpDigits.length === 6 ? cIndOpDigits : (isExport ? '100302' : '100301');
     const indDest = digitsOnly(input.company.ibsCbsIndDest || '0').slice(0, 1) || '0';
-    const cstDigits = digitsOnly(input.company.ibsCbsCst || '000');
-    const cst = cstDigits.length === 3 ? cstDigits : '000';
-    const cClassDigits = digitsOnly(input.company.ibsCbsClassTrib || '000001');
-    const cClassTrib = cClassDigits.length === 6 ? cClassDigits : '000001';
+
+    const cstRaw = isExport
+      ? (input.company.nfseExportIbsCbsCst || '410')
+      : (input.company.ibsCbsCst || '000');
+    const cstDigits = digitsOnly(cstRaw);
+    const cst = cstDigits.length === 3 ? cstDigits : (isExport ? '410' : '000');
+
+    const cClassRaw = isExport
+      ? (input.company.nfseExportIbsCbsClassTrib || '410004')
+      : (input.company.ibsCbsClassTrib || '000001');
+    const cClassDigits = digitsOnly(cClassRaw);
+    const cClassTrib = cClassDigits.length === 6 ? cClassDigits : (isExport ? '410004' : '000001');
 
     const tribInner = options?.cClassTribOutsideGIBSCBS
       ? `<cClassTrib>${cClassTrib}</cClassTrib><gIBSCBS><CST>${cst}</CST></gIBSCBS>`
@@ -537,6 +617,9 @@ export function buildDpsXml(
       `<valores><trib>${tribInner}</trib></valores>` +
       `</IBSCBS>`;
   }
+
+  // tribISSQN: 1 = Operação tributável (Nacional), 3 = Exportação de serviço (Internacional)
+  const tribIssqnVal = isExport ? '3' : '1';
 
   // totTrib block according to Simples Nacional / MEI / Normal
   let totTribTag = '';
@@ -562,7 +645,7 @@ export function buildDpsXml(
     `<infDPS Id="${dpsId}">` +
     `<tpAmb>${tpAmb}</tpAmb>` +
     `<dhEmi>${nowBrtIso}</dhEmi>` +
-    `<verAplic>TributoFlow_1.1</verAplic>` +
+    `<verAplic>TributoFlow_1.2</verAplic>` +
     `<serie>${serieStr}</serie>` +
     `<nDPS>${nDpsStr}</nDPS>` +
     `<dCompet>${dCompet}</dCompet>` +
@@ -583,11 +666,12 @@ export function buildDpsXml(
     `<serv>` +
     `<locPrest><cLocPrestacao>${cLocEmi}</cLocPrestacao></locPrest>` +
     `<cServ><cTribNac>${cTribNac}</cTribNac><xDescServ>${xDescServ}</xDescServ>${cNbsTag}</cServ>` +
+    `${comExtTag}` +
     `</serv>` +
     `<valores>` +
     `<vServPrest><vServ>${vServ}</vServ></vServPrest>` +
     `<trib>` +
-    `<tribMun><tribISSQN>1</tribISSQN><tpRetISSQN>1</tpRetISSQN></tribMun>` +
+    `<tribMun><tribISSQN>${tribIssqnVal}</tribISSQN><tpRetISSQN>1</tpRetISSQN></tribMun>` +
     `${totTribTag}` +
     `</trib>` +
     `</valores>` +

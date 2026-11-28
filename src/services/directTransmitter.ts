@@ -20,6 +20,10 @@ export interface DirectTransmissionResult {
   dpsId: string;
   chaveAcesso?: string;
   nfseXml?: string;
+  nfeProtocol?: string;
+  cfop?: string;
+  ncm?: string;
+  cStat?: string;
   soapRequestXml: string;
   soapResponseXml: string;
   signedXml: string;
@@ -122,6 +126,9 @@ export async function transmitDirectToPrefeitura(
     serviceCode: company.serviceCode || invoice.serviceCode || '080201',
     effectiveTaxRate: invoice.taxes?.effectiveRate ?? 6.0,
     issRate: invoice.taxes?.issRate ?? company.defaultIssRate ?? 2.0,
+    isInternational: Boolean(invoice.isInternational || invoice.customer.isInternational),
+    originalCurrency: invoice.originalCurrency,
+    originalAmount: invoice.originalAmount,
     customer: {
       name: invoice.customer.name,
       document: invoice.customer.document,
@@ -133,6 +140,8 @@ export async function transmitDirectToPrefeitura(
       neighborhood: invoice.customer.neighborhood,
       city: invoice.customer.city,
       state: invoice.customer.state,
+      country: invoice.customer.country,
+      nif: invoice.customer.nif,
     },
     company: {
       corporateName: company.corporateName,
@@ -152,6 +161,9 @@ export async function transmitDirectToPrefeitura(
       ibsCbsIndDest: company.ibsCbsIndDest || '0',
       ibsCbsCst: company.ibsCbsCst || '000',
       ibsCbsClassTrib: company.ibsCbsClassTrib || '000001',
+      nfseExportIbsCbsCst: company.nfseExportIbsCbsCst || '410',
+      nfseExportIbsCbsClassTrib: company.nfseExportIbsCbsClassTrib || '410004',
+      nfseExportIbsCbsIndOp: company.nfseExportIbsCbsIndOp || '100302',
       address: company.address,
     },
     environment,
@@ -441,5 +453,294 @@ export async function syncKiwifySalesFromApi(params: {
     };
   }
 }
+
+/**
+ * Real NF-e Modelo 55 (E-book) transmission to SEFAZ-SC (SVRS) via server-side mTLS SOAP 1.2 proxy.
+ */
+export async function transmitNfeDirect(
+  invoice: FiscalInvoice,
+  company: CompanySettings,
+  environment: FiscalEnvironment = company.fiscalEnvironment || 'HOMOLOGACAO',
+  pfxBase64?: string,
+  certPassword?: string,
+  paymentMethod?: 'PIX' | 'CARTAO_CREDITO' | 'BOLETO'
+): Promise<DirectTransmissionResult> {
+  const nfeInput = {
+    nfeNumber: Math.max(1, parseInt(String(invoice.rpsNumber || company.nextNfeNumber || 1).replace(/\D/g, ''), 10) || 1),
+    series: Math.max(1, parseInt(String(invoice.series || company.nfeSeries || 2).replace(/\D/g, ''), 10) || 2),
+    issuedAt: invoice.issuedAt,
+    productCode: invoice.productId || 'EBOOK-01',
+    productName: invoice.productName,
+    grossAmount: invoice.grossAmount,
+    paymentMethod: paymentMethod || 'CARTAO_CREDITO',
+    isInternational: Boolean(invoice.isInternational || invoice.customer.isInternational),
+    originalCurrency: invoice.originalCurrency,
+    originalAmount: invoice.originalAmount,
+    customer: {
+      name: invoice.customer.name,
+      document: invoice.customer.document,
+      email: invoice.customer.email,
+      zipCode: invoice.customer.zipCode,
+      street: invoice.customer.street,
+      number: invoice.customer.number,
+      complement: invoice.customer.complement,
+      neighborhood: invoice.customer.neighborhood,
+      city: invoice.customer.city,
+      state: invoice.customer.state,
+      country: invoice.customer.country,
+      countryCodeBacen: invoice.customer.countryCodeBacen,
+      ieIndicator: invoice.customer.ieIndicator,
+      stateRegistration: invoice.customer.stateRegistration,
+      nif: invoice.customer.nif,
+    },
+    company: {
+      corporateName: company.corporateName,
+      tradeName: company.tradeName,
+      cnpj: company.cnpj,
+      stateRegistration: company.stateRegistration || '264108787',
+      municipalRegistration: company.municipalRegistration,
+      cnaePrincipal: company.cnaePrincipal,
+      taxRegime: company.taxRegime,
+      reformaTributariaEnabled: company.reformaTributariaEnabled !== false,
+      nfeEbookNcm: company.nfeEbookNcm || '49019900',
+      nfeEbookCsosn: company.nfeEbookCsosn || '300',
+      nfeEbookBeneficioFiscal: company.nfeEbookBeneficioFiscal || 'SC800001',
+      nfeEbookCfopInterno: company.nfeEbookCfopInterno || '5101',
+      nfeEbookCfopInterNaoContrib: company.nfeEbookCfopInterNaoContrib || '6107',
+      nfeEbookCfopInterContrib: company.nfeEbookCfopInterContrib || '6101',
+      nfeEbookCfopExportacao: company.nfeEbookCfopExportacao || '7101',
+      nfeEbookCstPisCofinsNacional: company.nfeEbookCstPisCofinsNacional || '49',
+      nfeEbookCstPisCofinsExport: company.nfeEbookCstPisCofinsExport || '08',
+      nfeEbookCstIpi: company.nfeEbookCstIpi || '54',
+      nfeEbookEnqIpi: company.nfeEbookEnqIpi || '001',
+      nfeEbookIbsCbsCst: company.nfeEbookIbsCbsCst || '410',
+      nfeEbookIbsCbsClassTrib: company.nfeEbookIbsCbsClassTrib || '410004',
+      nfeEbookInfoAdicional: company.nfeEbookInfoAdicional,
+      address: company.address,
+    },
+    environment,
+  };
+
+  const res = await fetch('/api/nfe/transmit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      nfeInput,
+      pfxBase64: pfxBase64 || undefined,
+      certPassword: certPassword || undefined,
+    }),
+  });
+
+  const parsed = await safeParseJson<any>(res);
+  const data =
+    parsed.ok && parsed.data
+      ? parsed.data
+      : {
+          success: false,
+          httpStatus: res.status,
+          errors: [
+            {
+              codigo: `HTTP_${res.status}`,
+              descricao: `Erro HTTP ${res.status} ao transmitir NF-e para SEFAZ-SC: ${(parsed.rawText || '').slice(0, 180)}`,
+            },
+          ],
+          message: `Erro HTTP ${res.status} ao transmitir NF-e para SEFAZ-SC.`,
+        };
+
+  return {
+    success: Boolean(data.success),
+    httpStatus: data.httpStatus ?? res.status,
+    officialNumber: data.nfeNumber || invoice.number,
+    municipalProtocol: data.protocol || data.chaveAcesso || '',
+    municipalAuthCode: data.chaveAcesso || '',
+    municipalUrl:
+      data.portalUrl ||
+      (environment === 'PRODUCAO'
+        ? 'https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx'
+        : 'https://hom.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx'),
+    authorizedAt: data.authorizedAt || new Date().toISOString(),
+    provider: 'PADRAO_NACIONAL',
+    environment,
+    endpointUrl: data.endpointUrl || '',
+    dpsId: data.chaveAcesso ? `NFe${data.chaveAcesso}` : '',
+    chaveAcesso: data.chaveAcesso,
+    nfeProtocol: data.protocol,
+    cfop: data.cfop,
+    ncm: data.ncm,
+    cStat: data.cStat,
+    nfseXml: data.nfeProcXml || data.signedNfeXml,
+    soapRequestXml: data.signedNfeXml || '',
+    soapResponseXml: data.nfeProcXml || data.rawResponse || '',
+    signedXml: data.signedNfeXml || '',
+    errors: Array.isArray(data.errors) ? data.errors : [],
+    message: data.message || (data.success ? 'NF-e autorizada pela SEFAZ-SC (SVRS).' : 'Falha ao transmitir NF-e.'),
+  };
+}
+
+/**
+ * Real NF-e Modelo 55 cancellation (Event 110111) directly on SEFAZ-SC (SVRS).
+ */
+export async function cancelNfeDirect(params: {
+  chaveAcesso: string;
+  protocol: string;
+  cnpjAutor: string;
+  justificativa: string;
+  environment: FiscalEnvironment;
+  pfxBase64?: string;
+  certPassword?: string;
+}): Promise<{
+  success: boolean;
+  httpStatus: number;
+  message: string;
+  cStat?: string;
+  rawResponse?: string;
+  errors?: SefinErrorItem[];
+}> {
+  const res = await fetch('/api/nfe/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const parsed = await safeParseJson<any>(res);
+  if (!parsed.ok || !parsed.data) {
+    return {
+      success: false,
+      httpStatus: res.status,
+      message: `Erro HTTP ${res.status} ao cancelar NF-e na SEFAZ-SC.`,
+    };
+  }
+  return parsed.data;
+}
+
+/**
+ * 100% Read-only SEFAZ-SC (SVRS) NFeStatusServico4 connection diagnostic.
+ */
+export async function testSefazNfeDirect(params: {
+  environment: FiscalEnvironment;
+  pfxBase64?: string;
+  certPassword?: string;
+}): Promise<{
+  success: boolean;
+  environment: FiscalEnvironment;
+  endpointUrl?: string;
+  httpStatus: number;
+  cStat?: string;
+  xMotivo?: string;
+  message: string;
+}> {
+  try {
+    const res = await fetch('/api/nfe/test-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const parsed = await safeParseJson<any>(res);
+    if (!parsed.ok || !parsed.data) {
+      return {
+        success: false,
+        environment: params.environment,
+        httpStatus: res.status,
+        message: `Erro HTTP ${res.status} ao consultar status da SEFAZ-SC (SVRS).`,
+      };
+    }
+    return parsed.data;
+  } catch (err: any) {
+    return {
+      success: false,
+      environment: params.environment,
+      httpStatus: 0,
+      message: err?.message || 'Falha de rede ao consultar SEFAZ-SC (SVRS).',
+    };
+  }
+}
+
+export interface RealHotmartSaleDto {
+  externalId: string;
+  reference: string;
+  status: 'approved' | 'refunded' | 'chargedback' | 'pending' | 'refused';
+  rawStatus: string;
+  productId: string;
+  productName: string;
+  amount: number;
+  originalAmount: number;
+  originalCurrency: string;
+  exchangeRate: number;
+  isInternational: boolean;
+  paymentMethod: 'PIX' | 'CARTAO_CREDITO' | 'BOLETO';
+  installments: number;
+  createdAt: string;
+  paidAt: string;
+  customer: {
+    id: string;
+    name: string;
+    document: string;
+    email: string;
+    phone?: string;
+    zipCode?: string;
+    street?: string;
+    number?: string;
+    complement?: string;
+    neighborhood?: string;
+    city: string;
+    state: string;
+    country: string;
+  };
+}
+
+export interface HotmartApiSyncResponse {
+  success: boolean;
+  source: 'hotmart_developers_api';
+  period?: { startDate: string; endDate: string };
+  totalFetched: number;
+  sales: RealHotmartSaleDto[];
+  error?: string;
+}
+
+export async function fetchHotmartServerStatus(): Promise<{ configured: boolean }> {
+  try {
+    const res = await fetch('/api/hotmart/status');
+    const parsed = await safeParseJson<{ configured: boolean }>(res);
+    if (!res.ok || !parsed.ok || !parsed.data) return { configured: false };
+    return parsed.data;
+  } catch {
+    return { configured: false };
+  }
+}
+
+export async function syncHotmartSalesFromApi(params: {
+  clientId?: string;
+  clientSecret?: string;
+  basicToken?: string;
+  startDate?: string;
+  endDate?: string;
+}): Promise<HotmartApiSyncResponse> {
+  try {
+    const res = await fetch('/api/hotmart/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const parsed = await safeParseJson<HotmartApiSyncResponse>(res);
+    if (!parsed.ok || !parsed.data) {
+      return {
+        success: false,
+        source: 'hotmart_developers_api',
+        totalFetched: 0,
+        sales: [],
+        error: `Erro HTTP ${res.status} ao consultar /api/hotmart/sync (${(parsed.rawText || 'resposta inválida').slice(0, 140)}).`,
+      };
+    }
+    return parsed.data;
+  } catch (err: any) {
+    return {
+      success: false,
+      source: 'hotmart_developers_api',
+      totalFetched: 0,
+      sales: [],
+      error: err?.message || 'Falha de comunicação com o servidor ao sincronizar com a Hotmart.',
+    };
+  }
+}
+
 
 

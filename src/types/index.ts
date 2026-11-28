@@ -2,6 +2,17 @@ export type TaxRegime = 'MEI' | 'SIMPLES_NACIONAL' | 'LUCRO_PRESUMIDO' | 'LUCRO_
 
 export type InvoiceModel = 'NFS-e' | 'NF-e' | 'Split';
 
+export type ProductFiscalCategory = 'COURSE' | 'EBOOK';
+
+export interface ProductFiscalRule {
+  productKey: string; // normalized productName or productId
+  productName: string;
+  category: ProductFiscalCategory; // 'COURSE' => NFS-e (Serviço), 'EBOOK' => NF-e Modelo 55 (Imune)
+  ncm?: string; // padrão '49019900' para EBOOK
+  serviceCode?: string; // padrão '080201' para COURSE
+  updatedAt: string;
+}
+
 export type InvoiceTrigger = 
   | 'on_created' 
   | 'on_warranty_expired' 
@@ -56,6 +67,12 @@ export interface Customer {
   neighborhood?: string;
   city?: string;
   state?: string;
+  country?: string; // ISO-2 e.g. 'BR', 'US', 'PT'
+  countryCodeBacen?: string; // e.g. '2496'
+  isInternational?: boolean;
+  ieIndicator?: '1' | '2' | '9'; // 9 = Não Contribuinte (padrão PF), 1 = Contribuinte ICMS
+  stateRegistration?: string; // IE do destinatário PJ contribuinte
+  nif?: string; // Tax ID estrangeiro opcional
   isCompany?: boolean;
 }
 
@@ -65,8 +82,9 @@ export interface Product {
   platform: PlatformId;
   externalId: string;
   price: number;
-  serviceCode: string; // e.g. 01.07 ou 08.02
+  serviceCode: string; // e.g. 080201
   cnae: string;
+  category?: ProductFiscalCategory;
   salesCount: number;
   totalRevenue: number;
 }
@@ -77,7 +95,12 @@ export interface Sale {
   platform: PlatformId;
   productName: string;
   productId: string;
-  amount: number;
+  productCategory?: ProductFiscalCategory;
+  amount: number; // Valor em BRL
+  originalAmount?: number; // Valor na moeda original (ex: USD 47.00)
+  originalCurrency?: string; // ex: 'USD', 'EUR', 'BRL'
+  exchangeRate?: number;
+  isInternational?: boolean;
   paymentMethod: 'PIX' | 'CARTAO_CREDITO' | 'BOLETO';
   installments?: number;
   status: 'approved' | 'pending' | 'refunded' | 'cancelled';
@@ -125,7 +148,15 @@ export interface FiscalInvoice {
   cancellationReason?: string;
   scheduledFor?: string;
   customer: Customer;
+  productId?: string;
   productName: string;
+  productCategory?: ProductFiscalCategory;
+  isInternational?: boolean;
+  originalCurrency?: string;
+  originalAmount?: number;
+  exchangeRate?: number;
+  cfop?: string;
+  ncm?: string;
   description: string;
   serviceCode: string; // Código de tributação municipal
   cnae: string;
@@ -136,7 +167,7 @@ export interface FiscalInvoice {
   pdfUrl?: string;
   municipalAuthUrl?: string;
   emailSent: boolean;
-  // Direct Municipal / Sefin Nacional Transmission Data
+  // Direct Municipal / Sefin Nacional / SEFAZ-SC NF-e 55 Transmission Data
   transmissionMode?: 'DIRETO_PREFEITURA' | 'MANUAL';
   municipalProvider?: MunicipalProvider;
   environment?: FiscalEnvironment;
@@ -148,6 +179,7 @@ export interface FiscalInvoice {
   dpsId?: string;
   chaveAcessoNacional?: string;
   nfseXmlNacional?: string;
+  nfeProtocol?: string;
   sefinEndpointUrl?: string;
   sefinErrors?: Array<{ codigo: string; descricao: string; complemento?: string }>;
   lastTransmissionError?: string;
@@ -193,6 +225,27 @@ export interface CompanySettings {
   ibsCbsIndDest?: string; // Indicador do destinatário ("0" = próprio tomador/adquirente)
   ibsCbsCst?: string; // CST IBS/CBS - 3 dígitos (ex: "000" = Tributação integral)
   ibsCbsClassTrib?: string; // cClassTrib - 6 dígitos (ex: "000001")
+  // NFS-e Internacional (Exportação de Serviços)
+  nfseExportIbsCbsCst?: string; // Padrão "410"
+  nfseExportIbsCbsClassTrib?: string; // Padrão "410004"
+  nfseExportIbsCbsIndOp?: string; // Padrão "100302"
+  // NF-e Modelo 55 (E-book Imune — SEFAZ-SC / SVRS)
+  nfeSeries?: string; // Série exclusiva do TributoFlow (padrão "2")
+  nextNfeNumber?: number; // Próximo número sequencial da NF-e Modelo 55
+  nfeEbookNcm?: string; // "49019900"
+  nfeEbookCsosn?: string; // "300" (Imune Simples Nacional)
+  nfeEbookBeneficioFiscal?: string; // "SC800001"
+  nfeEbookCfopInterno?: string; // "5101"
+  nfeEbookCfopInterNaoContrib?: string; // "6107"
+  nfeEbookCfopInterContrib?: string; // "6101"
+  nfeEbookCfopExportacao?: string; // "7101"
+  nfeEbookCstPisCofinsNacional?: string; // "49"
+  nfeEbookCstPisCofinsExport?: string; // "08"
+  nfeEbookCstIpi?: string; // "54"
+  nfeEbookEnqIpi?: string; // "001"
+  nfeEbookIbsCbsCst?: string; // "410"
+  nfeEbookIbsCbsClassTrib?: string; // "410004"
+  nfeEbookInfoAdicional?: string;
   address: {
     street: string;
     number: string;

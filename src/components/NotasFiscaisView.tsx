@@ -147,13 +147,15 @@ export const NotasFiscaisView: React.FC = () => {
           }
         : undefined;
 
+      const isNfeDoc = baseInv?.model === 'NF-e';
+      const docName = isNfeDoc ? 'NF-e Modelo 55 (SEFAZ-SC)' : 'NFS-e (Sefin Nacional)';
       if (res.success) {
         setFeedbackBanner({
           type: 'success',
           title:
             res.environment === 'HOMOLOGACAO'
-              ? 'NFS-e de TESTE autorizada na Produção Restrita (Sefin Nacional)!'
-              : 'NFS-e OFICIAL autorizada pela Sefin Nacional!',
+              ? `${docName} de TESTE autorizada!`
+              : `${docName} OFICIAL autorizada!`,
           message: `Chave de Acesso: ${res.chaveAcesso} • Número: ${res.officialNumber}`,
           invoiceForLogs: updatedSnapshot,
         });
@@ -163,7 +165,7 @@ export const NotasFiscaisView: React.FC = () => {
       } else {
         setFeedbackBanner({
           type: 'error',
-          title: `Rejeição / Retorno da Sefin Nacional (HTTP ${res.httpStatus || 'Erro'})`,
+          title: `Rejeição / Retorno (${docName} • HTTP ${res.httpStatus || 'Erro'})`,
           message: res.message,
           invoiceForLogs: updatedSnapshot,
         });
@@ -270,9 +272,9 @@ export const NotasFiscaisView: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-800 tracking-tight">Gestão de Notas Fiscais (NFS-e Nacional)</h1>
+          <h1 className="text-2xl font-bold text-slate-800 tracking-tight">Gestão de Notas Fiscais (NFS-e & NF-e 55)</h1>
           <p className="text-xs text-slate-500">
-            Transmissão real para a API oficial da Sefin Nacional (Anitápolis/SC • IBGE 4201109 • IM {company.municipalRegistration || '1618'})
+            Cursos → Sefin Nacional (IM {company.municipalRegistration || '1618'}) • E-books → SEFAZ-SC / SVRS (IE {company.stateRegistration || '264108787'})
           </p>
         </div>
 
@@ -726,10 +728,33 @@ export const NotasFiscaisView: React.FC = () => {
                         />
                       </td>
                       <td className="px-4 py-3.5 font-mono">
-                        <span className="font-bold text-purple-900 block">
-                          {inv.status === 'EMITIDA' ? `#${inv.officialInvoiceNumber || inv.number}` : `DPS #${inv.rpsNumber}`}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-purple-900">
+                            {inv.status === 'EMITIDA'
+                              ? `#${inv.officialInvoiceNumber || inv.number}`
+                              : inv.model === 'NF-e'
+                              ? `NF-e #${inv.rpsNumber}`
+                              : `DPS #${inv.rpsNumber}`}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border font-sans ${
+                              inv.model === 'NF-e'
+                                ? 'bg-sky-100 text-sky-900 border-sky-300'
+                                : 'bg-purple-100 text-purple-900 border-purple-200'
+                            }`}
+                          >
+                            {inv.model === 'NF-e' ? 'NF-e 55' : 'NFS-e'}
+                          </span>
+                          {(inv.isInternational || inv.customer?.isInternational) && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-200 font-sans">
+                              🌎 Export.
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-400 block">
+                          Série {inv.series || '2'} • nº {inv.rpsNumber}
+                          {inv.model === 'NF-e' ? ` • CFOP ${inv.cfop || '5101'}` : ''}
                         </span>
-                        <span className="text-[10px] text-slate-400 block">Série {inv.series || '1'} • nº {inv.rpsNumber}</span>
                         {inv.status === 'EMITIDA' && (
                           <span
                             className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold border mt-1 ${
@@ -738,7 +763,13 @@ export const NotasFiscaisView: React.FC = () => {
                                 : 'bg-emerald-50 text-emerald-800 border-emerald-300'
                             }`}
                           >
-                            {inv.environment === 'HOMOLOGACAO' ? '🧪 Sefin TESTE' : '🏛️ Sefin OFICIAL'}
+                            {inv.model === 'NF-e'
+                              ? inv.environment === 'HOMOLOGACAO'
+                                ? '🧪 SEFAZ-SC TESTE'
+                                : '🏛️ SEFAZ-SC OFICIAL'
+                              : inv.environment === 'HOMOLOGACAO'
+                              ? '🧪 Sefin TESTE'
+                              : '🏛️ Sefin OFICIAL'}
                           </span>
                         )}
                         {inv.lastTransmissionError && inv.status === 'PENDENTE' && (
@@ -747,7 +778,7 @@ export const NotasFiscaisView: React.FC = () => {
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200 mt-1 hover:bg-rose-100"
                             title={inv.lastTransmissionError}
                           >
-                            ⚠ Ver rejeição Sefin
+                            ⚠ Ver rejeição
                           </button>
                         )}
                       </td>
@@ -765,18 +796,37 @@ export const NotasFiscaisView: React.FC = () => {
                       </td>
                       <td className="px-4 py-3.5">
                         <p className="font-semibold text-slate-800">{inv.customer.name}</p>
-                        <p className="text-[10px] text-slate-400 font-mono">{inv.customer.document}</p>
+                        <p className="text-[10px] text-slate-400 font-mono">
+                          {inv.isInternational || inv.customer?.isInternational
+                            ? `🌎 ${inv.customer.country || 'EX'} • Exterior`
+                            : inv.customer.document}
+                        </p>
                       </td>
                       <td className="px-4 py-3.5">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 uppercase">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            inv.platform === 'hotmart'
+                              ? 'bg-orange-100 text-orange-800'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
                           {inv.platform}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 text-right font-extrabold text-slate-900">
-                        R$ {inv.grossAmount.toFixed(2)}
+                      <td className="px-4 py-3.5 text-right">
+                        <span className="font-extrabold text-slate-900 block">R$ {inv.grossAmount.toFixed(2)}</span>
+                        {inv.originalCurrency && inv.originalCurrency !== 'BRL' && inv.originalAmount !== undefined && (
+                          <span className="text-[10px] font-mono text-indigo-700 font-semibold">
+                            {inv.originalCurrency} {inv.originalAmount.toFixed(2)}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-right font-medium text-purple-700">
-                        R$ {inv.taxes.totalTax.toFixed(2)} ({inv.taxes.effectiveRate}%)
+                        {inv.model === 'NF-e' ? (
+                          <span className="text-sky-700 font-semibold text-[11px]">Imune (CSOSN 300)</span>
+                        ) : (
+                          <span>R$ {inv.taxes.totalTax.toFixed(2)} ({inv.taxes.effectiveRate}%)</span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-center">
                         <span
@@ -872,7 +922,8 @@ export const NotasFiscaisView: React.FC = () => {
                         <button
                           onClick={() => {
                             const xml = inv.nfseXmlNacional || inv.signedXml || generateNfseXml(inv, company);
-                            downloadFile(xml, `NFSe_${inv.officialInvoiceNumber || inv.number}.xml`, 'application/xml');
+                            const prefix = inv.model === 'NF-e' ? 'NFe55' : 'NFSe';
+                            downloadFile(xml, `${prefix}_${inv.officialInvoiceNumber || inv.number}.xml`, 'application/xml');
                           }}
                           className="px-2 py-1 rounded text-slate-500 hover:text-slate-800 text-[11px] font-mono"
                           title="Download XML"
