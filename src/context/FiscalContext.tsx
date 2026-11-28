@@ -151,6 +151,12 @@ interface FiscalContextType {
     customerName: string;
     customerDoc: string;
     customerEmail: string;
+    productCategory?: ProductFiscalCategory;
+    isInternational?: boolean;
+    originalCurrency?: string;
+    originalAmount?: number;
+    customerCountry?: string;
+    customerState?: string;
   }) => void;
   simulateRefund: (saleId: string) => void;
   processKiwifyWebhook: (payload: any) => void;
@@ -1446,11 +1452,18 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     customerName: string;
     customerDoc: string;
     customerEmail: string;
+    productCategory?: ProductFiscalCategory;
+    isInternational?: boolean;
+    originalCurrency?: string;
+    originalAmount?: number;
+    customerCountry?: string;
+    customerState?: string;
   }) => {
-    const platform = platforms.find(p => p.id === input.platform);
+    const platform = platformsRef.current.find(p => p.id === input.platform);
+    const activeComp = companyRef.current;
     const now = new Date();
     const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-    
+
     const warrantyDate = new Date();
     const warrantyDays = platform?.warrantyDays ?? 7;
     warrantyDate.setDate(warrantyDate.getDate() + warrantyDays);
@@ -1458,58 +1471,90 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const saleId = `sale_sim_${Date.now()}`;
     const invId = `inv_sim_${Date.now()}`;
-
-    // Always stay PENDENTE until actually authorized by Sefin Nacional
     const invStatus: 'EMITIDA' | 'PENDENTE' = 'PENDENTE';
+
+    const category: ProductFiscalCategory =
+      input.productCategory || getProductFiscalCategory(input.productName);
+    const isEbook = category === 'EBOOK';
+    const isIntl = Boolean(input.isInternational);
+    const country = isIntl ? (input.customerCountry || 'US') : 'BR';
+    const state = isIntl ? 'EX' : (input.customerState || 'SP');
+
+    // Persist the chosen rule for this product so Produtos tab immediately reflects it
+    if (input.productCategory) {
+      setProductFiscalCategory(input.productName, input.productCategory);
+    }
+
+    const newCustomer = {
+      id: `cust_${Date.now()}`,
+      name: input.customerName,
+      document: isIntl ? '' : input.customerDoc,
+      email: input.customerEmail,
+      city: isIntl ? 'Miami' : state === 'SC' ? 'Florianópolis' : 'São Paulo',
+      state,
+      country,
+      zipCode: isIntl ? '33101' : state === 'SC' ? '88010001' : '01001000',
+      street: isIntl ? '100 Biscayne Blvd' : 'Av. Paulista',
+      number: '100',
+      neighborhood: isIntl ? 'Downtown' : 'Centro',
+      isInternational: isIntl,
+    };
 
     const newSale: Sale = {
       id: saleId,
       externalSaleId: `${input.platform.toUpperCase().slice(0, 3)}-${Math.floor(1000000 + Math.random() * 9000000)}`,
       platform: input.platform,
       productName: input.productName,
-      productId: 'prod_custom',
+      productId: `prod_${Date.now()}`,
+      productCategory: category,
       amount: input.amount,
+      originalCurrency: isIntl ? (input.originalCurrency || 'USD') : 'BRL',
+      originalAmount: isIntl ? (input.originalAmount ?? Number((input.amount / 5.8).toFixed(2))) : input.amount,
+      isInternational: isIntl,
       paymentMethod: input.paymentMethod,
       installments: 1,
       status: 'approved',
       createdAt: formattedDate,
       paidAt: formattedDate,
       warrantyExpiresAt: formattedWarranty,
-      customer: {
-        id: `cust_${Date.now()}`,
-        name: input.customerName,
-        document: input.customerDoc,
-        email: input.customerEmail,
-        city: 'São Paulo',
-        state: 'SP',
-      },
+      customer: newCustomer,
       invoiceId: invId,
       invoiceStatus: invStatus,
     };
 
-    const taxes = calculateTaxes(input.amount, company);
-    const invoiceNum = (20260000001 + invoices.length).toString();
+    const taxes = calculateTaxes(input.amount, activeComp);
+    const invoiceNum = (20260000001 + invoicesRef.current.length).toString();
+    const cfop = isEbook ? resolveCfopForInvoice(newCustomer, isIntl, activeComp) : undefined;
 
     const newInvoice: FiscalInvoice = {
       id: invId,
       number: invoiceNum,
-      series: company.dpsSeries || '2',
-      rpsNumber: String((company.nextDpsNumber || 1) + invoices.length),
+      series: isEbook ? (activeComp.nfeSeries || '2') : (activeComp.dpsSeries || '2'),
+      rpsNumber: String((isEbook ? (activeComp.nextNfeNumber || 1) : (activeComp.nextDpsNumber || 1)) + invoicesRef.current.length),
       verificationCode: 'PENDENTE',
-      accessKey: `352610${company.cnpj.replace(/\D/g, '')}5500100000${invoiceNum}100918231`,
+      accessKey: '',
       saleId: saleId,
       platform: input.platform,
-      model: platform?.invoiceModel || 'NFS-e',
+      model: isEbook ? 'NF-e' : 'NFS-e',
+      productId: newSale.productId,
+      productCategory: category,
+      isInternational: isIntl,
+      originalCurrency: newSale.originalCurrency,
+      originalAmount: newSale.originalAmount,
+      cfop,
+      ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
       status: invStatus,
       issuedAt: formattedDate,
-      scheduledFor: `${formattedWarranty} (Aguardando Transmissão Sefin)`,
-      customer: newSale.customer,
+      scheduledFor: `${formattedWarranty} (Aguardando Transmissão)`,
+      customer: newCustomer,
       productName: input.productName,
-      description: `Curso, treinamento e material educacional digital: ${input.productName}`,
-      serviceCode: company.serviceCode || '080201',
-      cnae: company.cnaePrincipal,
+      description: isEbook
+        ? `E-book Digital (${isIntl ? 'Exportação' : 'Nacional'} — Imune Art. 150, VI, d CF/88): ${input.productName}`
+        : `Curso, treinamento e material educacional digital (${isIntl ? 'Exportação de Serviço' : 'Nacional'}): ${input.productName}`,
+      serviceCode: activeComp.serviceCode || '080201',
+      cnae: isEbook ? '4761-0/01' : (activeComp.cnaePrincipal || '8599-6/04'),
       grossAmount: input.amount,
-      netAmount: input.amount - taxes.totalTax,
+      netAmount: Number((input.amount - taxes.totalTax).toFixed(2)),
       taxes,
       emailSent: false,
     };
@@ -1517,7 +1562,6 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setSales(prev => [newSale, ...prev]);
     setInvoices(prev => [newInvoice, ...prev]);
 
-    // Update platform stats
     updatePlatform(input.platform, {
       totalSalesProcessed: (platform?.totalSalesProcessed || 0) + 1,
       lastSync: formattedDate,
