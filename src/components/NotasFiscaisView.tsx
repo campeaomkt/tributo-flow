@@ -898,25 +898,36 @@ export const NotasFiscaisView: React.FC = () => {
                           </button>
                         )}
                         {inv.status === 'EMITIDA' && inv.chaveAcessoNacional && (
-                          <>
+                          inv.model === 'NF-e' ? (
                             <button
-                              onClick={() => handleDownloadDanfsePdf(inv)}
-                              disabled={actionBusyId === inv.id}
+                              onClick={() => setSelectedInvoiceForDanfe(inv)}
                               className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold text-[11px] inline-flex items-center gap-1"
-                              title="Baixar DANFSe oficial (PDF) direto do ADN Nacional"
+                              title="Abrir DANFE da NF-e Modelo 55 para imprimir ou salvar em PDF"
                             >
                               <Download className="w-3 h-3" />
-                              <span>PDF</span>
+                              <span>DANFE</span>
                             </button>
-                            <button
-                              onClick={() => handleConsultSefin(inv)}
-                              disabled={actionBusyId === inv.id}
-                              className="p-1 rounded border border-slate-200 hover:bg-slate-100 text-slate-600"
-                              title="Consultar status ao vivo na Sefin Nacional"
-                            >
-                              <RefreshCw className={`w-3 h-3 ${actionBusyId === inv.id ? 'animate-spin' : ''}`} />
-                            </button>
-                          </>
+                          ) : (
+                            <>
+                              <button
+                                onClick={() => handleDownloadDanfsePdf(inv)}
+                                disabled={actionBusyId === inv.id}
+                                className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold text-[11px] inline-flex items-center gap-1"
+                                title="Baixar DANFSe oficial (PDF) direto do ADN Nacional"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>PDF</span>
+                              </button>
+                              <button
+                                onClick={() => handleConsultSefin(inv)}
+                                disabled={actionBusyId === inv.id}
+                                className="p-1 rounded border border-slate-200 hover:bg-slate-100 text-slate-600"
+                                title="Consultar status ao vivo na Sefin Nacional"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${actionBusyId === inv.id ? 'animate-spin' : ''}`} />
+                              </button>
+                            </>
+                          )
                         )}
                         <button
                           onClick={() => {

@@ -98,8 +98,8 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
           <div className="flex items-center gap-2.5">
             <span className="text-sm font-bold">
               {invoice.status === 'EMITIDA'
-                ? `NFS-e #${invoice.officialInvoiceNumber || invoice.number}`
-                : `DPS #${invoice.rpsNumber}`}
+                ? `${isNfe ? 'NF-e' : 'NFS-e'} #${invoice.officialInvoiceNumber || invoice.number}`
+                : `${isNfe ? 'NF-e' : 'DPS'} #${invoice.rpsNumber}`}
             </span>
             <span
               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -126,13 +126,21 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setSelectedInvoiceForSoapLogs(invoice)}
-              className="px-3 py-1.5 rounded-lg bg-purple-950/80 hover:bg-purple-900 text-purple-200 text-xs font-semibold flex items-center gap-1.5 transition-colors border border-purple-700/50"
-              title="Inspecionar XML assinado e retorno da API Sefin Nacional"
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors border ${
+                isNfe
+                  ? 'bg-sky-950/80 hover:bg-sky-900 text-sky-200 border-sky-700/50'
+                  : 'bg-purple-950/80 hover:bg-purple-900 text-purple-200 border-purple-700/50'
+              }`}
+              title={
+                isNfe
+                  ? 'Inspecionar XML NF-e 4.00 assinado e retorno da SEFAZ-SC (SVRS)'
+                  : 'Inspecionar XML assinado e retorno da API Sefin Nacional'
+              }
             >
-              <Code2 className="w-3.5 h-3.5 text-purple-300" />
-              <span>Logs Sefin Nacional</span>
+              <Code2 className={`w-3.5 h-3.5 ${isNfe ? 'text-sky-300' : 'text-purple-300'}`} />
+              <span>{isNfe ? 'Logs SEFAZ-SC' : 'Logs Sefin Nacional'}</span>
             </button>
-            {invoice.chaveAcessoNacional && (
+            {!isNfe && invoice.chaveAcessoNacional && (
               <button
                 onClick={handleDownloadOfficialPdf}
                 disabled={downloadingPdf}
@@ -152,7 +160,7 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
               className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors"
             >
               <FileCode className="w-3.5 h-3.5 text-pink-400" />
-              <span>{showXmlView ? 'Ver DANFSe' : 'Ver XML'}</span>
+              <span>{showXmlView ? (isNfe ? 'Ver DANFE' : 'Ver DANFSe') : 'Ver XML'}</span>
             </button>
             <button
               onClick={handleDownloadXml}
@@ -308,11 +316,20 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                 </div>
               )}
 
-              {/* DPS & Regime Banner */}
+              {/* Document & Regime Banner */}
               <div className="bg-slate-50 border border-slate-200 p-2 text-[11px] flex flex-wrap justify-between items-center gap-2">
                 <span>
-                  <strong>DPS Nº:</strong> {invoice.rpsNumber} • Série: {invoice.series} • Código
-                  Município: 4201109 (Anitápolis/SC)
+                  {isNfe ? (
+                    <>
+                      <strong>NF-e Nº:</strong> {invoice.officialInvoiceNumber || invoice.rpsNumber} • Série:{' '}
+                      {invoice.series || company.nfeSeries || '2'} • Modelo 55 • SEFAZ-SC (cUF 42)
+                    </>
+                  ) : (
+                    <>
+                      <strong>DPS Nº:</strong> {invoice.rpsNumber} • Série: {invoice.series} • Código
+                      Município: 4201109 (Anitápolis/SC)
+                    </>
+                  )}
                 </span>
                 <span>
                   <strong>Regime:</strong>{' '}
@@ -322,10 +339,10 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                 </span>
               </div>
 
-              {/* Prestador de Serviços */}
+              {/* Emitente / Prestador de Serviços */}
               <div className="border border-slate-300 rounded p-2.5 space-y-1">
                 <p className="font-bold text-[11px] uppercase bg-slate-100 -m-2.5 mb-1.5 p-1 px-2.5 text-slate-700">
-                  Prestador de Serviços
+                  {isNfe ? 'Emitente (NF-e Modelo 55)' : 'Prestador de Serviços'}
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -342,8 +359,17 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                       <strong>CNPJ:</strong> {company.cnpj}
                     </p>
                     <p>
-                      <strong>Inscrição Municipal:</strong>{' '}
-                      {company.municipalRegistration || '1618'}
+                      {isNfe ? (
+                        <>
+                          <strong>Inscrição Estadual (SC):</strong>{' '}
+                          {company.stateRegistration || '264108787'}
+                        </>
+                      ) : (
+                        <>
+                          <strong>Inscrição Municipal:</strong>{' '}
+                          {company.municipalRegistration || '1618'}
+                        </>
+                      )}
                     </p>
                     <p>
                       <strong>Email:</strong> {company.accountantEmail}
@@ -352,34 +378,38 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                 </div>
               </div>
 
-              {/* Tomador de Serviços */}
+              {/* Destinatário / Tomador de Serviços */}
               <div className="border border-slate-300 rounded p-2.5 space-y-1">
                 <p className="font-bold text-[11px] uppercase bg-slate-100 -m-2.5 mb-1.5 p-1 px-2.5 text-slate-700">
-                  Tomador de Serviços
+                  {isNfe ? 'Destinatário' : 'Tomador de Serviços'}
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <p className="font-bold">{invoice.customer.name}</p>
                     <p className="text-slate-600">Email: {invoice.customer.email}</p>
                     <p className="text-slate-600">
-                      {invoice.customer.city || 'São Paulo'} - {invoice.customer.state || 'SP'}
+                      {isIntl
+                        ? `EXTERIOR (${invoice.customer.country || 'US'})`
+                        : `${invoice.customer.city || 'São Paulo'} - ${invoice.customer.state || 'SP'}`}
                     </p>
                   </div>
                   <div className="text-right">
                     <p>
-                      <strong>CPF/CNPJ:</strong> {invoice.customer.document}
+                      <strong>{isIntl ? 'ID Estrangeiro / NIF:' : 'CPF/CNPJ:'}</strong>{' '}
+                      {isIntl ? invoice.customer.nif || 'EXTERIOR' : invoice.customer.document}
                     </p>
                     <p>
-                      <strong>Inscrição Municipal:</strong> Não Informada
+                      <strong>{isNfe ? 'Indicador IE:' : 'Inscrição Municipal:'}</strong>{' '}
+                      {isNfe ? '9 — Não Contribuinte' : 'Não Informada'}
                     </p>
                   </div>
                 </div>
               </div>
 
-              {/* Discriminação dos Serviços */}
+              {/* Discriminação */}
               <div className="border border-slate-300 rounded p-2.5 space-y-2">
                 <p className="font-bold text-[11px] uppercase bg-slate-100 -m-2.5 mb-1.5 p-1 px-2.5 text-slate-700">
-                  Discriminação dos Serviços
+                  {isNfe ? 'Dados do Produto / Informações Complementares' : 'Discriminação dos Serviços'}
                 </p>
                 <p className="font-mono text-[11px] leading-relaxed text-slate-800">
                   {invoice.description}
@@ -389,10 +419,23 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                   <br />
                   - Identificador da Venda: {invoice.saleId}
                   <br />
-                  - Documento emitido por ME ou EPP optante pelo Simples Nacional. Não gera direito
-                  a crédito fiscal de IPI.
-                  <br />- Conforme Lei Complementar nº 123/2006. Alíquota efetiva aproximada (DAS):{' '}
-                  {invoice.taxes.effectiveRate}%.
+                  {isNfe ? (
+                    <>
+                      - {company.nfeEbookInfoAdicional || 'Documento emitido por ME ou EPP optante pelo Simples Nacional - Não gera direito a crédito fiscal de ICMS, de ISS e de IPI. Imunidade tributária sobre ebook conforme art. 150, VI, d, da CF/88 - Súmula Vinculante 57.'}
+                      {isIntl && invoice.originalCurrency && invoice.originalAmount !== undefined && (
+                        <>
+                          <br />- Venda internacional: {invoice.originalCurrency} {invoice.originalAmount.toFixed(2)} convertido em BRL R$ {invoice.grossAmount.toFixed(2)} (Unidade Tributável: KG).
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      - Documento emitido por ME ou EPP optante pelo Simples Nacional. Não gera direito
+                      a crédito fiscal de IPI.
+                      <br />- Conforme Lei Complementar nº 123/2006. Alíquota efetiva aproximada (DAS):{' '}
+                      {invoice.taxes.effectiveRate}%.
+                    </>
+                  )}
                 </p>
               </div>
 
@@ -456,21 +499,25 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
 
                 <div className="flex items-center justify-between pt-1">
                   <div>
-                    <p className="text-xs text-slate-500">Valor dos Serviços / Base de Cálculo:</p>
+                    <p className="text-xs text-slate-500">
+                      {isNfe ? 'Valor dos Produtos (vProd):' : 'Valor dos Serviços / Base de Cálculo:'}
+                    </p>
                     <p className="text-base font-extrabold text-slate-900">
                       R$ {invoice.grossAmount.toFixed(2)}
                     </p>
                   </div>
                   <div className="text-center">
                     <p className="text-xs text-slate-500">
-                      ISS (Simples Nacional — {invoice.taxes.issRate}%):
+                      {isNfe
+                        ? `ICMS / IPI / PIS / COFINS:`
+                        : `ISS (Simples Nacional — ${invoice.taxes.issRate}%):`}
                     </p>
                     <p className="text-base font-extrabold text-blue-700">
-                      R$ {invoice.taxes.issAmount.toFixed(2)}
+                      {isNfe ? 'Imune (R$ 0,00)' : `R$ ${invoice.taxes.issAmount.toFixed(2)}`}
                     </p>
                   </div>
                   <div className="text-right">
-                    <p className="text-xs text-slate-500">Valor Líquido da Nota Fiscal:</p>
+                    <p className="text-xs text-slate-500">Valor Total da Nota Fiscal:</p>
                     <p className="text-xl font-extrabold text-emerald-700">
                       R$ {invoice.netAmount.toFixed(2)}
                     </p>
@@ -484,29 +531,45 @@ export const DanfeModal: React.FC<DanfeModalProps> = ({ invoice, onClose }) => {
                   {invoice.status === 'EMITIDA' && invoice.chaveAcessoNacional ? (
                     <>
                       <p>
-                        Consulte a autenticidade deste documento no Portal Nacional da NFS-e (
-                        {isHomologacao ? 'Produção Restrita / Homologação' : 'Produção Oficial'}):
+                        Consulte a autenticidade deste documento no{' '}
+                        {isNfe ? 'Portal Nacional da NF-e (SEFAZ-SC / SVRS)' : 'Portal Nacional da NFS-e'} (
+                        {isHomologacao ? 'Homologação' : 'Produção Oficial'}):
                       </p>
                       <p className="font-mono text-purple-700 break-all">{portalUrl}</p>
                       <p className="font-mono text-slate-700 break-all">
-                        Chave de Acesso Nacional: <strong>{invoice.chaveAcessoNacional}</strong>
+                        {isNfe ? 'Chave de Acesso NF-e (44 dígitos):' : 'Chave de Acesso Nacional:'}{' '}
+                        <strong>{invoice.chaveAcessoNacional}</strong>
                       </p>
+                      {isNfe && (invoice.nfeProtocol || invoice.municipalProtocol) && (
+                        <p className="font-mono text-emerald-800">
+                          Protocolo de Autorização SEFAZ-SC:{' '}
+                          <strong>{invoice.nfeProtocol || invoice.municipalProtocol}</strong>
+                        </p>
+                      )}
                     </>
                   ) : (
                     <>
                       <p className="font-semibold text-amber-800">
-                        Declaração de Prestação de Serviços (DPS Nº {invoice.rpsNumber}) •
-                        Aguardando Autorização na Sefin Nacional
+                        {isNfe
+                          ? `NF-e Modelo 55 (Nº ${invoice.rpsNumber}) • Aguardando Autorização na SEFAZ-SC (SVRS)`
+                          : `Declaração de Prestação de Serviços (DPS Nº ${invoice.rpsNumber}) • Aguardando Autorização na Sefin Nacional`}
                       </p>
                       <p className="text-slate-500">
-                        Este documento provisório somente adquire validade fiscal após a
-                        transmissão e autorização pela API oficial da Sefin Nacional (nfse.gov.br).
+                        {isNfe
+                          ? 'Este documento provisório somente adquire validade fiscal após a transmissão e autorização pela SEFAZ-SC (SVRS).'
+                          : 'Este documento provisório somente adquire validade fiscal após a transmissão e autorização pela API oficial da Sefin Nacional (nfse.gov.br).'}
                       </p>
                     </>
                   )}
                 </div>
                 <div className="w-16 h-16 shrink-0 bg-slate-100 border border-slate-300 rounded flex items-center justify-center font-mono text-[9px] text-center px-1">
-                  {invoice.status === 'EMITIDA' ? 'NFS-e NACIONAL' : 'DPS PENDENTE'}
+                  {invoice.status === 'EMITIDA'
+                    ? isNfe
+                      ? 'NF-e SEFAZ-SC'
+                      : 'NFS-e NACIONAL'
+                    : isNfe
+                    ? 'NF-e PENDENTE'
+                    : 'DPS PENDENTE'}
                 </div>
               </div>
             </div>

@@ -436,7 +436,13 @@ function formatBrasiliaIso(date: Date = new Date()): string {
  */
 export function buildDpsXml(
   input: DpsInput,
-  options?: { includeIm?: boolean; cClassTribOutsideGIBSCBS?: boolean }
+  options?: {
+    includeIm?: boolean;
+    cClassTribOutsideGIBSCBS?: boolean;
+    nt009HeaderFinNfse?: boolean;
+    keepFinNfseInIbsCbs?: boolean;
+    exportLocAsMunicipality?: boolean;
+  }
 ): { dpsId: string; xml: string } {
   const tpAmb = input.environment === 'PRODUCAO' ? '1' : '2';
   const cLocEmi = getIbgeCityCode(input.company.address?.city, input.company.address?.state);
@@ -490,9 +496,9 @@ export function buildDpsXml(
   const tomaXCplTag = tomaXCplRaw ? `<xCpl>${tomaXCplRaw}</xCpl>` : '';
   const tomaXBairro = escapeXml(input.customer.neighborhood || (isExport ? 'EXTERIOR' : 'CENTRO')).slice(0, 60) || 'CENTRO';
 
+  const iso2Country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'US';
   let tomaTag = '';
   if (isExport) {
-    const iso2Country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'US';
     const foreignPostal = escapeXml(input.customer.zipCode || '00000').slice(0, 11) || '00000';
     const foreignCity = escapeXml(input.customer.city || 'EXTERIOR').slice(0, 60) || 'EXTERIOR';
     const foreignRegion = escapeXml(input.customer.state && input.customer.state !== 'EX' ? input.customer.state : 'EXTERIOR').slice(0, 60) || 'EXTERIOR';
@@ -580,9 +586,15 @@ export function buildDpsXml(
   const cNbs = (rawNbsDigits.length === 9 ? rawNbsDigits : rawNbsDigits.padEnd(9, '0').slice(0, 9)) || '122051900';
   const cNbsTag = includeReforma ? `<cNBS>${cNbs}</cNBS>` : '';
 
+  const finNFSeVal = digitsOnly(input.company.ibsCbsFinNfse || '0').slice(0, 1) || '0';
+  const headerFinNfseTag = options?.nt009HeaderFinNfse ? `<finNFSe>${finNFSeVal}</finNFSe>` : '';
+
   let ibsCbsTag = '';
   if (includeReforma) {
-    const finNFSe = digitsOnly(input.company.ibsCbsFinNfse || '0').slice(0, 1) || '0';
+    const ibsFinNfseTag =
+      !options?.nt009HeaderFinNfse || options?.keepFinNfseInIbsCbs
+        ? `<finNFSe>${finNFSeVal}</finNFSe>`
+        : '';
     // Exportação: Uso ou consumo pessoal = Sim (1), cIndOp = 100302, CST = 410, cClassTrib = 410004
     const indFinal = isExport ? '1' : (input.company.ibsCbsIndFinal === '0' ? '0' : '1');
     const cIndOpRaw = isExport
@@ -610,7 +622,7 @@ export function buildDpsXml(
 
     ibsCbsTag =
       `<IBSCBS>` +
-      `<finNFSe>${finNFSe}</finNFSe>` +
+      `${ibsFinNfseTag}` +
       `<indFinal>${indFinal}</indFinal>` +
       `<cIndOp>${cIndOp}</cIndOp>` +
       `<indDest>${indDest}</indDest>` +
@@ -620,6 +632,11 @@ export function buildDpsXml(
 
   // tribISSQN: 1 = Operação tributável (Nacional), 3 = Exportação de serviço (Internacional)
   const tribIssqnVal = isExport ? '3' : '1';
+  const cPaisResultTag = isExport ? `<cPaisResult>${iso2Country}</cPaisResult>` : '';
+  const locPrestTag =
+    isExport && !options?.exportLocAsMunicipality
+      ? `<locPrest><cPaisPrestacao>${iso2Country}</cPaisPrestacao></locPrest>`
+      : `<locPrest><cLocPrestacao>${cLocEmi}</cLocPrestacao></locPrest>`;
 
   // totTrib block according to Simples Nacional / MEI / Normal
   let totTribTag = '';
@@ -650,6 +667,7 @@ export function buildDpsXml(
     `<nDPS>${nDpsStr}</nDPS>` +
     `<dCompet>${dCompet}</dCompet>` +
     `<tpEmit>1</tpEmit>` +
+    `${headerFinNfseTag}` +
     `<cLocEmi>${cLocEmi}</cLocEmi>` +
     `<prest>` +
     `<CNPJ>${cnpjPrest}</CNPJ>` +
@@ -664,14 +682,14 @@ export function buildDpsXml(
     `</prest>` +
     `${tomaTag}` +
     `<serv>` +
-    `<locPrest><cLocPrestacao>${cLocEmi}</cLocPrestacao></locPrest>` +
+    `${locPrestTag}` +
     `<cServ><cTribNac>${cTribNac}</cTribNac><xDescServ>${xDescServ}</xDescServ>${cNbsTag}</cServ>` +
     `${comExtTag}` +
     `</serv>` +
     `<valores>` +
     `<vServPrest><vServ>${vServ}</vServ></vServPrest>` +
     `<trib>` +
-    `<tribMun><tribISSQN>${tribIssqnVal}</tribISSQN><tpRetISSQN>1</tpRetISSQN></tribMun>` +
+    `<tribMun><tribISSQN>${tribIssqnVal}</tribISSQN>${cPaisResultTag}<tpRetISSQN>1</tpRetISSQN></tribMun>` +
     `${totTribTag}` +
     `</trib>` +
     `</valores>` +
@@ -1040,11 +1058,14 @@ export async function transmitDpsToSefin(
   }
   const enrichedInput: DpsInput = { ...input, customer: enrichedCustomer, environment: env };
 
-  const buildSignAndSend = async (includeIm: boolean, cClassTribOutsideGIBSCBS = false) => {
-    const { dpsId: builtDpsId, xml: rawDpsXml } = buildDpsXml(
-      enrichedInput,
-      { includeIm, cClassTribOutsideGIBSCBS }
-    );
+  const buildSignAndSend = async (opts: {
+    includeIm?: boolean;
+    cClassTribOutsideGIBSCBS?: boolean;
+    nt009HeaderFinNfse?: boolean;
+    keepFinNfseInIbsCbs?: boolean;
+    exportLocAsMunicipality?: boolean;
+  }) => {
+    const { dpsId: builtDpsId, xml: rawDpsXml } = buildDpsXml(enrichedInput, opts);
     const signedXml = signXmlEnveloped(
       rawDpsXml,
       'infDPS',
@@ -1087,10 +1108,41 @@ export async function transmitDpsToSefin(
   };
 
   // 2–5. Send without <IM> first (fixes E0120 for municipalities without CNC registration like Anitápolis/SC).
-  // If another municipality ever explicitly demands <IM> (e.g. E0119/E0121), automatically retry with <IM>.
-  // Also if SefinNacional XSD ever switches to NT-009 tag placement (<cClassTrib> sibling of <gIBSCBS>), auto-retry cleanly.
-  let useIm = false;
-  let attempt = await buildSignAndSend(useIm, false);
+  // Automatically adapts to SefinNacional_1.6.0 (NT 009: <finNFSe> in infDPS header) and schema variations without breaking Production.
+  const currentOpts = {
+    includeIm: false,
+    cClassTribOutsideGIBSCBS: false,
+    nt009HeaderFinNfse: false,
+    keepFinNfseInIbsCbs: false,
+    exportLocAsMunicipality: false,
+  };
+  let attempt = await buildSignAndSend(currentOpts);
+
+  const errTextOf = (errs: SefinErrorItem[]) =>
+    errs.map(e => `${e.codigo} ${e.descricao} ${e.complemento || ''}`).join(' | ');
+
+  // Retry 1: SefinNacional 1.6.0 (NT 009) requires <finNFSe> right after <tpEmit> before <cLocEmi>
+  if (
+    attempt.errors.length > 0 &&
+    /cLocEmi|cMotivoEmisTI/i.test(errTextOf(attempt.errors)) &&
+    /finNFSe/i.test(errTextOf(attempt.errors))
+  ) {
+    currentOpts.nt009HeaderFinNfse = true;
+    attempt = await buildSignAndSend(currentOpts);
+  }
+
+  // Retry 2: If Sefin expects <finNFSe> inside <IBSCBS> as well
+  if (
+    currentOpts.nt009HeaderFinNfse &&
+    attempt.errors.length > 0 &&
+    /IBSCBS/i.test(errTextOf(attempt.errors)) &&
+    /finNFSe/i.test(errTextOf(attempt.errors))
+  ) {
+    currentOpts.keepFinNfseInIbsCbs = true;
+    attempt = await buildSignAndSend(currentOpts);
+  }
+
+  // Retry 3: If another municipality explicitly demands <IM> (e.g. E0119/E0121)
   const hasImNumber = Boolean(digitsOnly(input.company.municipalRegistration));
   const requiresIm = attempt.errors.some(
     e =>
@@ -1099,9 +1151,11 @@ export async function transmitDpsToSefin(
       /inscri[cç][aã]o municipal.*obrigat|im.*deve ser informad/i.test(e.descricao || '')
   );
   if (hasImNumber && requiresIm) {
-    useIm = true;
-    attempt = await buildSignAndSend(useIm, false);
+    currentOpts.includeIm = true;
+    attempt = await buildSignAndSend(currentOpts);
   }
+
+  // Retry 4: If SefinNacional XSD expects <cClassTrib> sibling of <gIBSCBS>
   const wantsNt009ClassTrib =
     input.company.reformaTributariaEnabled !== false &&
     attempt.errors.some(e => {
@@ -1109,7 +1163,17 @@ export async function transmitDpsToSefin(
       return /cClassTrib/i.test(txt) && /(schema|xsd|esperad|invalid|inv[aá]lid|elemento|RNG6110|E1235)/i.test(txt);
     });
   if (wantsNt009ClassTrib) {
-    attempt = await buildSignAndSend(useIm, true);
+    currentOpts.cClassTribOutsideGIBSCBS = true;
+    attempt = await buildSignAndSend(currentOpts);
+  }
+
+  // Retry 5: If Sefin rejects <cPaisPrestacao> on exportation and expects <cLocPrestacao>
+  if (
+    attempt.errors.length > 0 &&
+    /cPaisPrestacao|cLocPrestacao/i.test(errTextOf(attempt.errors))
+  ) {
+    currentOpts.exportLocAsMunicipality = true;
+    attempt = await buildSignAndSend(currentOpts);
   }
 
   const { dpsId, signedDpsXml, dpsXmlGZipB64, response, rawResponse, parsedJson, errors } = attempt;
