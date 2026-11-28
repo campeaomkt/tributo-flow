@@ -304,7 +304,11 @@ export function signNfeXmlEnveloped(
  */
 export function buildNfeXml(
   input: NfeInput,
-  options?: { includeIbsCbs?: boolean }
+  options?: {
+    includeIbsCbs?: boolean;
+    ibsCbsTotMode?: 'full' | 'minimal';
+    includeVNFTot?: boolean;
+  }
 ): {
   chaveAcesso: string;
   infNFeId: string;
@@ -480,15 +484,38 @@ export function buildNfeXml(
       ? `<COFINS><COFINSNT><CST>${cstPisCofins}</CST></COFINSNT></COFINS>`
       : `<COFINS><COFINSOutr><CST>${cstPisCofins}</CST><vBC>0.00</vBC><pCOFINS>0.0000</pCOFINS><vCOFINS>0.00</vCOFINS></COFINSOutr></COFINS>`;
 
-  // Reforma Tributária (NT 2025.002 — Grupo IBSCBS)
+  // Reforma Tributária (NT 2025.002 — Grupo IBSCBS no item + Grupo IBSCBSTot nos totais)
   const includeIbsCbs = options?.includeIbsCbs !== undefined
     ? options.includeIbsCbs
     : input.company.reformaTributariaEnabled !== false;
+  const ibsCbsTotMode = options?.ibsCbsTotMode || 'full';
   const ibsCst = digitsOnly(input.company.nfeEbookIbsCbsCst || '410').padStart(3, '0').slice(-3);
   const ibsClassTrib = digitsOnly(input.company.nfeEbookIbsCbsClassTrib || '410004').padStart(6, '0').slice(-6);
   const ibsCbsTag = includeIbsCbs
     ? `<IBSCBS><CST>${ibsCst}</CST><cClassTrib>${ibsClassTrib}</cClassTrib></IBSCBS>`
     : '';
+  const ibsCbsTotTag = !includeIbsCbs
+    ? ''
+    : ibsCbsTotMode === 'minimal'
+    ? `<IBSCBSTot><vBCIBSCBS>0.00</vBCIBSCBS></IBSCBSTot>`
+    : `<IBSCBSTot>` +
+      `<vBCIBSCBS>0.00</vBCIBSCBS>` +
+      `<gIBS>` +
+      `<gIBSUF><vDif>0.00</vDif><vDevTrib>0.00</vDevTrib><vIBSUF>0.00</vIBSUF></gIBSUF>` +
+      `<gIBSMun><vDif>0.00</vDif><vDevTrib>0.00</vDevTrib><vIBSMun>0.00</vIBSMun></gIBSMun>` +
+      `<vIBS>0.00</vIBS>` +
+      `<vCredPres>0.00</vCredPres>` +
+      `<vCredPresCondSus>0.00</vCredPresCondSus>` +
+      `</gIBS>` +
+      `<gCBS>` +
+      `<vDif>0.00</vDif>` +
+      `<vDevTrib>0.00</vDevTrib>` +
+      `<vCBS>0.00</vCBS>` +
+      `<vCredPres>0.00</vCredPres>` +
+      `<vCredPresCondSus>0.00</vCredPresCondSus>` +
+      `</gCBS>` +
+      `</IBSCBSTot>`;
+  const vNfTotTag = includeIbsCbs && options?.includeVNFTot ? `<vNFTot>${vProd}</vNFTot>` : '';
 
   // Payment method code (<tPag>) + mandatory xPag (99) / card tpIntegra=2 (03/04/17)
   const tPag =
@@ -640,6 +667,8 @@ export function buildNfeXml(
     `<vOutro>0.00</vOutro>` +
     `<vNF>${vProd}</vNF>` +
     `</ICMSTot>` +
+    `${ibsCbsTotTag}` +
+    `${vNfTotTag}` +
     `</total>` +
     `<transp><modFrete>9</modFrete></transp>` +
     `<pag><detPag><tPag>${tPag}</tPag>${xPagTag}<vPag>${vProd}</vPag>${cardTag}</detPag></pag>` +
@@ -742,8 +771,12 @@ export async function transmitNfeToSefaz(
   }
 
   const endpoint = SVRS_ENDPOINTS[input.environment];
-  const attemptSend = async (includeIbsCbs: boolean) => {
-    const built = buildNfeXml(input, { includeIbsCbs });
+  const attemptSend = async (opts: {
+    includeIbsCbs: boolean;
+    ibsCbsTotMode?: 'full' | 'minimal';
+    includeVNFTot?: boolean;
+  }) => {
+    const built = buildNfeXml(input, opts);
     const signedNfe = signNfeXmlEnveloped(
       built.xml,
       'infNFe',
@@ -775,7 +808,12 @@ export async function transmitNfeToSefaz(
     return { built, signedNfe, httpRes };
   };
 
-  let attempt = await attemptSend(input.company.reformaTributariaEnabled !== false);
+  const wantIbsCbs = input.company.reformaTributariaEnabled !== false;
+  let attempt = await attemptSend({
+    includeIbsCbs: wantIbsCbs,
+    ibsCbsTotMode: 'full',
+    includeVNFTot: false,
+  });
   let raw = attempt.httpRes.body;
 
   // Inspect protNFe status first, fallback to lote status
@@ -800,14 +838,45 @@ export async function transmitNfeToSefaz(
 
   let parsed = parseSefazResult(raw);
 
-  // If SEFAZ rejects specifically due to <IBSCBS> (NT 2025.002 schema/rule), retry cleanly without <IBSCBS>
+  // If SEFAZ asks for <vNFTot> along with <IBSCBSTot>, retry with vNFTot enabled
   if (
+    wantIbsCbs &&
     parsed.cStat !== '100' &&
     parsed.cStat !== '150' &&
-    /IBSCBS|cClassTrib|gIBSCBS/i.test(parsed.xMotivo || raw) &&
-    input.company.reformaTributariaEnabled !== false
+    /vNFTot|Valor Total da NF-e/i.test(parsed.xMotivo || raw)
   ) {
-    attempt = await attemptSend(false);
+    attempt = await attemptSend({
+      includeIbsCbs: true,
+      ibsCbsTotMode: 'full',
+      includeVNFTot: true,
+    });
+    raw = attempt.httpRes.body;
+    parsed = parseSefazResult(raw);
+  }
+
+  // If SEFAZ rejects full <gIBS>/<gCBS> totals for CST 410 (imune), retry with minimal <IBSCBSTot><vBCIBSCBS>0.00</vBCIBSCBS></IBSCBSTot>
+  if (
+    wantIbsCbs &&
+    parsed.cStat !== '100' &&
+    parsed.cStat !== '150' &&
+    /gIBS|gCBS|IBSCBSTot|IBS|CBS/i.test(parsed.xMotivo || raw)
+  ) {
+    attempt = await attemptSend({
+      includeIbsCbs: true,
+      ibsCbsTotMode: 'minimal',
+      includeVNFTot: false,
+    });
+    raw = attempt.httpRes.body;
+    parsed = parseSefazResult(raw);
+  }
+
+  // Only if SVRS schema explicitly rejects <IBSCBS> (cStat 225), fallback cleanly without <IBSCBS>
+  if (
+    wantIbsCbs &&
+    parsed.cStat === '225' &&
+    /IBSCBS|cClassTrib|gIBSCBS/i.test(parsed.xMotivo || raw)
+  ) {
+    attempt = await attemptSend({ includeIbsCbs: false });
     raw = attempt.httpRes.body;
     parsed = parseSefazResult(raw);
   }
