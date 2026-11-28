@@ -28,7 +28,7 @@ export const SimulatorModal: React.FC<SimulatorModalProps> = ({ onClose }) => {
   const [usdAmount, setUsdAmount] = useState('47.00');
   const [paymentMethod, setPaymentMethod] = useState<'PIX' | 'CARTAO_CREDITO' | 'BOLETO'>('CARTAO_CREDITO');
   const [customerName, setCustomerName] = useState('John Miller');
-  const [customerDoc, setCustomerDoc] = useState('388.910.420-19');
+  const [customerDoc, setCustomerDoc] = useState('388.910.420-72');
   const [customerEmail, setCustomerEmail] = useState('john.miller@gmail.com');
   const [customerState, setCustomerState] = useState('SC');
 
@@ -99,7 +99,7 @@ export const SimulatorModal: React.FC<SimulatorModalProps> = ({ onClose }) => {
       setAmount('47.00');
       setPaymentMethod('PIX');
       setCustomerName('Marina Rocha Azevedo');
-      setCustomerDoc('388.910.420-19');
+      setCustomerDoc('388.910.420-72');
       setCustomerEmail('marina.azevedo@gmail.com');
       setCustomerState('SC');
     } else if (preset === 'course_intl') {
@@ -120,7 +120,7 @@ export const SimulatorModal: React.FC<SimulatorModalProps> = ({ onClose }) => {
       setAmount('197.00');
       setPaymentMethod('PIX');
       setCustomerName('Marina Rocha Azevedo');
-      setCustomerDoc('388.910.420-19');
+      setCustomerDoc('388.910.420-72');
       setCustomerEmail('marina.azevedo@gmail.com');
       setCustomerState('SP');
     }

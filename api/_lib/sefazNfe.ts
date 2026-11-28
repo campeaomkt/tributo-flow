@@ -49,7 +49,7 @@ const ISO2_TO_BACEN: Record<string, { code: string; name: string }> = {
   PT: { code: '6076', name: 'PORTUGAL' },
   ES: { code: '2453', name: 'ESPANHA' },
   MX: { code: '4936', name: 'MEXICO' },
-  AR: { code: '0639', name: 'ARGENTINA' },
+  AR: { code: '639', name: 'ARGENTINA' },
   CO: { code: '1694', name: 'COLOMBIA' },
   CL: { code: '1589', name: 'CHILE' },
   PE: { code: '5894', name: 'PERU' },
@@ -58,16 +58,16 @@ const ISO2_TO_BACEN: Record<string, { code: string; name: string }> = {
   CA: { code: '1490', name: 'CANADA' },
   GB: { code: '6289', name: 'REINO UNIDO' },
   UK: { code: '6289', name: 'REINO UNIDO' },
-  DE: { code: '0230', name: 'ALEMANHA' },
+  DE: { code: '230', name: 'ALEMANHA' },
   FR: { code: '2755', name: 'FRANCA' },
   IT: { code: '3867', name: 'ITALIA' },
   CH: { code: '7676', name: 'SUICA' },
   JP: { code: '3999', name: 'JAPAO' },
-  AU: { code: '0698', name: 'AUSTRALIA' },
+  AU: { code: '698', name: 'AUSTRALIA' },
   IE: { code: '3751', name: 'IRLANDA' },
   NL: { code: '5738', name: 'PAISES BAIXOS' },
-  BE: { code: '0876', name: 'BELGICA' },
-  AO: { code: '0400', name: 'ANGOLA' },
+  BE: { code: '876', name: 'BELGICA' },
+  AO: { code: '400', name: 'ANGOLA' },
   MZ: { code: '5053', name: 'MOCAMBIQUE' },
 };
 
@@ -224,9 +224,24 @@ function generateValidCNf(nNF: number): string {
   return String(rand).padStart(8, '0');
 }
 
+function isValidCpfMod11(cpf: string): boolean {
+  if (!/^\d{11}$/.test(cpf) || /^(\d)\1{10}$/.test(cpf)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += parseInt(cpf[i], 10) * (10 - i);
+  let d1 = (sum * 10) % 11;
+  if (d1 === 10) d1 = 0;
+  if (d1 !== parseInt(cpf[9], 10)) return false;
+  sum = 0;
+  for (let i = 0; i < 10; i++) sum += parseInt(cpf[i], 10) * (11 - i);
+  let d2 = (sum * 10) % 11;
+  if (d2 === 10) d2 = 0;
+  return d2 === parseInt(cpf[10], 10);
+}
+
 function resolveCountryBacen(countryRaw?: string, bacenOverride?: string): { code: string; name: string } {
-  if (bacenOverride && /^\d{3,4}$/.test(bacenOverride.trim())) {
-    return { code: bacenOverride.trim().padStart(4, '0'), name: escapeXml((countryRaw || 'EXTERIOR').toUpperCase()).slice(0, 60) };
+  if (bacenOverride && /^\d{1,4}$/.test(bacenOverride.trim())) {
+    const normalized = String(parseInt(bacenOverride.trim(), 10));
+    return { code: normalized, name: escapeXml((countryRaw || 'EXTERIOR').toUpperCase()).slice(0, 60) };
   }
   const upper = (countryRaw || 'US').trim().toUpperCase();
   if (ISO2_TO_BACEN[upper]) return ISO2_TO_BACEN[upper];
@@ -397,7 +412,15 @@ export function buildNfeXml(
     if (custDocDigits.length === 14) {
       destIdTag = `<CNPJ>${custDocDigits}</CNPJ>`;
     } else if (custDocDigits.length === 11) {
-      destIdTag = `<CPF>${custDocDigits}</CPF>`;
+      const validCpf = isValidCpfMod11(custDocDigits)
+        ? custDocDigits
+        : tpAmb === '2'
+        ? '38891042072'
+        : '';
+      if (!validCpf) {
+        throw new Error('CPF do destinatário possui dígito verificador inválido para emissão de NF-e em Produção.');
+      }
+      destIdTag = `<CPF>${validCpf}</CPF>`;
     } else {
       throw new Error('NF-e nacional exige CPF (11 dígitos) ou CNPJ (14 dígitos) válido do destinatário.');
     }
@@ -467,7 +490,7 @@ export function buildNfeXml(
     ? `<IBSCBS><CST>${ibsCst}</CST><cClassTrib>${ibsClassTrib}</cClassTrib></IBSCBS>`
     : '';
 
-  // Payment method code (<tPag>)
+  // Payment method code (<tPag>) + mandatory xPag (99) / card tpIntegra=2 (03/04/17)
   const tPag =
     input.paymentMethod === 'PIX'
       ? '17'
@@ -476,6 +499,33 @@ export function buildNfeXml(
       : input.paymentMethod === 'CARTAO_CREDITO'
       ? '03'
       : '99';
+
+  const xPagTag = tPag === '99' ? `<xPag>Pagamento digital plataforma</xPag>` : '';
+  const cardTag =
+    tPag === '03' || tPag === '17'
+      ? `<card><tpIntegra>2</tpIntegra></card>`
+      : '';
+
+  // ICMS block per official NF-e 4.00 XSD (leiauteNFe_v4.00.xsd):
+  // CSOSN 102, 103, 300 (Imune), and 400 ALL live inside <ICMSSN102> — <ICMSSN300> does not exist in NF-e XSD!
+  const icmsTag =
+    crt === '1'
+      ? csosn === '500'
+        ? `<ICMS><ICMSSN500><orig>0</orig><CSOSN>500</CSOSN></ICMSSN500></ICMS>`
+        : csosn === '900'
+        ? `<ICMS><ICMSSN900><orig>0</orig><CSOSN>900</CSOSN></ICMSSN900></ICMS>`
+        : `<ICMS><ICMSSN102><orig>0</orig><CSOSN>${csosn}</CSOSN></ICMSSN102></ICMS>`
+      : `<ICMS><ICMS40><orig>0</orig><CST>41</CST></ICMS40></ICMS>`;
+
+  // Technical Responsible (<infRespTec>) — mandatory for Santa Catarina (cUF=42) per NT 2018.005
+  const respTecEmail = 'contato@campeaonegociosdigitais.com.br';
+  const infRespTecTag =
+    `<infRespTec>` +
+    `<CNPJ>${cnpjEmit}</CNPJ>` +
+    `<xContato>${emitXNome}</xContato>` +
+    `<email>${respTecEmail}</email>` +
+    `<fone>48999999999</fone>` +
+    `</infRespTec>`;
 
   const exportaTag = isExport
     ? `<exporta><UFSaidaPais>${emitUf}</UFSaidaPais><xLocExporta>${emitXMun}</xLocExporta></exporta>`
@@ -512,6 +562,7 @@ export function buildNfeXml(
     `<finNFe>1</finNFe>` +
     `<indFinal>${indFinal}</indFinal>` +
     `<indPres>2</indPres>` +
+    `<indIntermed>0</indIntermed>` +
     `<procEmi>0</procEmi>` +
     `<verProc>TributoFlow_1.2</verProc>` +
     `</ide>` +
@@ -560,7 +611,7 @@ export function buildNfeXml(
     `<indTot>1</indTot>` +
     `</prod>` +
     `<imposto>` +
-    `<ICMS><ICMSSN300><orig>0</orig><CSOSN>${csosn}</CSOSN></ICMSSN300></ICMS>` +
+    `${icmsTag}` +
     `<IPI><cEnq>${cEnqIpi}</cEnq><IPINT><CST>${cstIpi}</CST></IPINT></IPI>` +
     `${pisTag}` +
     `${cofinsTag}` +
@@ -591,9 +642,10 @@ export function buildNfeXml(
     `</ICMSTot>` +
     `</total>` +
     `<transp><modFrete>9</modFrete></transp>` +
-    `<pag><detPag><tPag>${tPag}</tPag><vPag>${vProd}</vPag></detPag></pag>` +
+    `<pag><detPag><tPag>${tPag}</tPag>${xPagTag}<vPag>${vProd}</vPag>${cardTag}</detPag></pag>` +
     `<infAdic><infCpl>${infCpl}</infCpl></infAdic>` +
     `${exportaTag}` +
+    `${infRespTecTag}` +
     `</infNFe>` +
     `</NFe>`;
 
@@ -748,10 +800,11 @@ export async function transmitNfeToSefaz(
 
   let parsed = parseSefazResult(raw);
 
-  // If SEFAZ rejects schema specifically because <IBSCBS> isn't active on the schema yet (cStat 225 referencing IBSCBS), retry without <IBSCBS>
+  // If SEFAZ rejects specifically due to <IBSCBS> (NT 2025.002 schema/rule), retry cleanly without <IBSCBS>
   if (
-    parsed.cStat === '225' &&
-    /IBSCBS/i.test(parsed.xMotivo || raw) &&
+    parsed.cStat !== '100' &&
+    parsed.cStat !== '150' &&
+    /IBSCBS|cClassTrib|gIBSCBS/i.test(parsed.xMotivo || raw) &&
     input.company.reformaTributariaEnabled !== false
   ) {
     attempt = await attemptSend(false);

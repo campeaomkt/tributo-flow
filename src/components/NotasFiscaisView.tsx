@@ -852,7 +852,11 @@ export const NotasFiscaisView: React.FC = () => {
                                 : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                             }`}
                             title={
-                              currentEnv === 'HOMOLOGACAO'
+                              inv.model === 'NF-e'
+                                ? currentEnv === 'HOMOLOGACAO'
+                                  ? 'Transmitir NF-e 55 de TESTE para SEFAZ-SC / SVRS Homologação'
+                                  : 'Transmitir NF-e 55 OFICIAL para SEFAZ-SC / SVRS Produção'
+                                : currentEnv === 'HOMOLOGACAO'
                                 ? 'Transmitir DPS de TESTE para Produção Restrita (sefin.producaorestrita.nfse.gov.br)'
                                 : 'Transmitir DPS OFICIAL para Produção (sefin.nfse.gov.br)'
                             }
@@ -865,6 +869,10 @@ export const NotasFiscaisView: React.FC = () => {
                             <span>
                               {transmittingId === inv.id
                                 ? 'Transmitindo...'
+                                : inv.model === 'NF-e'
+                                ? currentEnv === 'HOMOLOGACAO'
+                                  ? 'Testar na SEFAZ'
+                                  : 'Transmitir NF-e'
                                 : currentEnv === 'HOMOLOGACAO'
                                 ? 'Testar na Sefin'
                                 : 'Transmitir Oficial'}
@@ -874,11 +882,19 @@ export const NotasFiscaisView: React.FC = () => {
                         {(inv.status === 'EMITIDA' || inv.soapRequestXml || inv.lastTransmissionError) && (
                           <button
                             onClick={() => setSelectedInvoiceForSoapLogs(inv)}
-                            className="px-2.5 py-1 rounded border border-purple-300 bg-purple-50 hover:bg-purple-100 text-purple-900 font-bold text-[11px] inline-flex items-center gap-1"
-                            title="Ver XML DPS Assinado (XMLDSig) e Retorno real da Sefin Nacional"
+                            className={`px-2.5 py-1 rounded border font-bold text-[11px] inline-flex items-center gap-1 ${
+                              inv.model === 'NF-e'
+                                ? 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900'
+                                : 'border-purple-300 bg-purple-50 hover:bg-purple-100 text-purple-900'
+                            }`}
+                            title={
+                              inv.model === 'NF-e'
+                                ? 'Ver XML NF-e 4.00 Assinado e Retorno real da SEFAZ-SC (SVRS)'
+                                : 'Ver XML DPS Assinado (XMLDSig) e Retorno real da Sefin Nacional'
+                            }
                           >
-                            <Code2 className="w-3 h-3 text-purple-700" />
-                            <span>Logs Sefin</span>
+                            <Code2 className={`w-3 h-3 ${inv.model === 'NF-e' ? 'text-sky-700' : 'text-purple-700'}`} />
+                            <span>{inv.model === 'NF-e' ? 'Logs SEFAZ' : 'Logs Sefin'}</span>
                           </button>
                         )}
                         {inv.status === 'EMITIDA' && inv.chaveAcessoNacional && (
