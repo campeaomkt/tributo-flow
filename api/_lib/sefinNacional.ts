@@ -434,15 +434,19 @@ function formatBrasiliaIso(date: Date = new Date()): string {
  * Builds the official Padrão Nacional DPS XML (versao 1.01 with Reforma Tributária IBS/CBS, or 1.00 if disabled)
  * strictly following the XSD element order.
  */
+export interface BuildDpsOptions {
+  includeIm?: boolean;
+  nt009Mode?: boolean;
+  keepFinNfseInIbsCbs?: boolean;
+  keepIndDestInIbsCbs?: boolean;
+  tribStyle?: 'wrapped' | 'nt009Flat' | 'cClassBeforeG';
+  exportLocAsMunicipality?: boolean;
+  omitCPaisResult?: boolean;
+}
+
 export function buildDpsXml(
   input: DpsInput,
-  options?: {
-    includeIm?: boolean;
-    cClassTribOutsideGIBSCBS?: boolean;
-    nt009HeaderFinNfse?: boolean;
-    keepFinNfseInIbsCbs?: boolean;
-    exportLocAsMunicipality?: boolean;
-  }
+  options?: BuildDpsOptions
 ): { dpsId: string; xml: string } {
   const tpAmb = input.environment === 'PRODUCAO' ? '1' : '2';
   const cLocEmi = getIbgeCityCode(input.company.address?.city, input.company.address?.state);
@@ -587,13 +591,20 @@ export function buildDpsXml(
   const cNbsTag = includeReforma ? `<cNBS>${cNbs}</cNBS>` : '';
 
   const finNFSeVal = digitsOnly(input.company.ibsCbsFinNfse || '0').slice(0, 1) || '0';
-  const headerFinNfseTag = options?.nt009HeaderFinNfse ? `<finNFSe>${finNFSeVal}</finNFSe>` : '';
+  const indDestVal = digitsOnly(input.company.ibsCbsIndDest || '0').slice(0, 1) || '0';
+  const isNt009 = Boolean(options?.nt009Mode);
+  const headerFinNfseTag = isNt009 ? `<finNFSe>${finNFSeVal}</finNFSe>` : '';
+  const headerIndDestTag = isNt009 ? `<indDest>${indDestVal}</indDest>` : '';
 
   let ibsCbsTag = '';
   if (includeReforma) {
     const ibsFinNfseTag =
-      !options?.nt009HeaderFinNfse || options?.keepFinNfseInIbsCbs
+      !isNt009 || options?.keepFinNfseInIbsCbs
         ? `<finNFSe>${finNFSeVal}</finNFSe>`
+        : '';
+    const ibsIndDestTag =
+      !isNt009 || options?.keepIndDestInIbsCbs
+        ? `<indDest>${indDestVal}</indDest>`
         : '';
     // Exportação: Uso ou consumo pessoal = Sim (1), cIndOp = 100302, CST = 410, cClassTrib = 410004
     const indFinal = isExport ? '1' : (input.company.ibsCbsIndFinal === '0' ? '0' : '1');
@@ -602,7 +613,6 @@ export function buildDpsXml(
       : (input.company.ibsCbsIndOp || '100301');
     const cIndOpDigits = digitsOnly(cIndOpRaw);
     const cIndOp = cIndOpDigits.length === 6 ? cIndOpDigits : (isExport ? '100302' : '100301');
-    const indDest = digitsOnly(input.company.ibsCbsIndDest || '0').slice(0, 1) || '0';
 
     const cstRaw = isExport
       ? (input.company.nfseExportIbsCbsCst || '410')
@@ -616,23 +626,27 @@ export function buildDpsXml(
     const cClassDigits = digitsOnly(cClassRaw);
     const cClassTrib = cClassDigits.length === 6 ? cClassDigits : (isExport ? '410004' : '000001');
 
-    const tribInner = options?.cClassTribOutsideGIBSCBS
-      ? `<cClassTrib>${cClassTrib}</cClassTrib><gIBSCBS><CST>${cst}</CST></gIBSCBS>`
-      : `<gIBSCBS><CST>${cst}</CST><cClassTrib>${cClassTrib}</cClassTrib></gIBSCBS>`;
+    const tribStyle = options?.tribStyle || (isNt009 ? 'nt009Flat' : 'wrapped');
+    const tribInner =
+      tribStyle === 'nt009Flat'
+        ? `<CST>${cst}</CST><cClassTrib>${cClassTrib}</cClassTrib>`
+        : tribStyle === 'cClassBeforeG'
+        ? `<cClassTrib>${cClassTrib}</cClassTrib><gIBSCBS><CST>${cst}</CST></gIBSCBS>`
+        : `<gIBSCBS><CST>${cst}</CST><cClassTrib>${cClassTrib}</cClassTrib></gIBSCBS>`;
 
     ibsCbsTag =
       `<IBSCBS>` +
       `${ibsFinNfseTag}` +
       `<indFinal>${indFinal}</indFinal>` +
       `<cIndOp>${cIndOp}</cIndOp>` +
-      `<indDest>${indDest}</indDest>` +
+      `${ibsIndDestTag}` +
       `<valores><trib>${tribInner}</trib></valores>` +
       `</IBSCBS>`;
   }
 
   // tribISSQN: 1 = Operação tributável (Nacional), 3 = Exportação de serviço (Internacional)
   const tribIssqnVal = isExport ? '3' : '1';
-  const cPaisResultTag = isExport ? `<cPaisResult>${iso2Country}</cPaisResult>` : '';
+  const cPaisResultTag = isExport && !options?.omitCPaisResult ? `<cPaisResult>${iso2Country}</cPaisResult>` : '';
   const locPrestTag =
     isExport && !options?.exportLocAsMunicipality
       ? `<locPrest><cPaisPrestacao>${iso2Country}</cPaisPrestacao></locPrest>`
@@ -681,6 +695,7 @@ export function buildDpsXml(
     `</regTrib>` +
     `</prest>` +
     `${tomaTag}` +
+    `${headerIndDestTag}` +
     `<serv>` +
     `${locPrestTag}` +
     `<cServ><cTribNac>${cTribNac}</cTribNac><xDescServ>${xDescServ}</xDescServ>${cNbsTag}</cServ>` +
@@ -1058,13 +1073,7 @@ export async function transmitDpsToSefin(
   }
   const enrichedInput: DpsInput = { ...input, customer: enrichedCustomer, environment: env };
 
-  const buildSignAndSend = async (opts: {
-    includeIm?: boolean;
-    cClassTribOutsideGIBSCBS?: boolean;
-    nt009HeaderFinNfse?: boolean;
-    keepFinNfseInIbsCbs?: boolean;
-    exportLocAsMunicipality?: boolean;
-  }) => {
+  const buildSignAndSend = async (opts: BuildDpsOptions) => {
     const { dpsId: builtDpsId, xml: rawDpsXml } = buildDpsXml(enrichedInput, opts);
     const signedXml = signXmlEnveloped(
       rawDpsXml,
@@ -1107,72 +1116,90 @@ export async function transmitDpsToSefin(
     };
   };
 
-  // 2–5. Send without <IM> first (fixes E0120 for municipalities without CNC registration like Anitápolis/SC).
-  // Automatically adapts to SefinNacional_1.6.0 (NT 009: <finNFSe> in infDPS header) and schema variations without breaking Production.
-  const currentOpts = {
+  // 2–5. Send NT 007 (current Production) layout first without <IM> (fixes E0120 for Anitápolis/SC).
+  // Automatically adapts up to 5 steps for SefinNacional_1.6.0 (NT 009: finNFSe + indDest in infDPS, CST/cClassTrib placement) and exportation rules.
+  const currentOpts: BuildDpsOptions = {
     includeIm: false,
-    cClassTribOutsideGIBSCBS: false,
-    nt009HeaderFinNfse: false,
+    nt009Mode: false,
     keepFinNfseInIbsCbs: false,
+    keepIndDestInIbsCbs: false,
+    tribStyle: 'wrapped',
     exportLocAsMunicipality: false,
+    omitCPaisResult: false,
   };
   let attempt = await buildSignAndSend(currentOpts);
 
   const errTextOf = (errs: SefinErrorItem[]) =>
     errs.map(e => `${e.codigo} ${e.descricao} ${e.complemento || ''}`).join(' | ');
-
-  // Retry 1: SefinNacional 1.6.0 (NT 009) requires <finNFSe> right after <tpEmit> before <cLocEmi>
-  if (
-    attempt.errors.length > 0 &&
-    /cLocEmi|cMotivoEmisTI/i.test(errTextOf(attempt.errors)) &&
-    /finNFSe/i.test(errTextOf(attempt.errors))
-  ) {
-    currentOpts.nt009HeaderFinNfse = true;
-    attempt = await buildSignAndSend(currentOpts);
-  }
-
-  // Retry 2: If Sefin expects <finNFSe> inside <IBSCBS> as well
-  if (
-    currentOpts.nt009HeaderFinNfse &&
-    attempt.errors.length > 0 &&
-    /IBSCBS/i.test(errTextOf(attempt.errors)) &&
-    /finNFSe/i.test(errTextOf(attempt.errors))
-  ) {
-    currentOpts.keepFinNfseInIbsCbs = true;
-    attempt = await buildSignAndSend(currentOpts);
-  }
-
-  // Retry 3: If another municipality explicitly demands <IM> (e.g. E0119/E0121)
   const hasImNumber = Boolean(digitsOnly(input.company.municipalRegistration));
-  const requiresIm = attempt.errors.some(
-    e =>
-      e.codigo === 'E0119' ||
-      e.codigo === 'E0121' ||
-      /inscri[cç][aã]o municipal.*obrigat|im.*deve ser informad/i.test(e.descricao || '')
-  );
-  if (hasImNumber && requiresIm) {
-    currentOpts.includeIm = true;
-    attempt = await buildSignAndSend(currentOpts);
-  }
 
-  // Retry 4: If SefinNacional XSD expects <cClassTrib> sibling of <gIBSCBS>
-  const wantsNt009ClassTrib =
-    input.company.reformaTributariaEnabled !== false &&
-    attempt.errors.some(e => {
-      const txt = `${e.codigo} ${e.descricao} ${e.complemento || ''}`;
-      return /cClassTrib/i.test(txt) && /(schema|xsd|esperad|invalid|inv[aá]lid|elemento|RNG6110|E1235)/i.test(txt);
-    });
-  if (wantsNt009ClassTrib) {
-    currentOpts.cClassTribOutsideGIBSCBS = true;
-    attempt = await buildSignAndSend(currentOpts);
-  }
+  for (let step = 0; step < 5 && attempt.errors.length > 0; step++) {
+    const txt = errTextOf(attempt.errors);
+    let changed = false;
 
-  // Retry 5: If Sefin rejects <cPaisPrestacao> on exportation and expects <cLocPrestacao>
-  if (
-    attempt.errors.length > 0 &&
-    /cPaisPrestacao|cLocPrestacao/i.test(errTextOf(attempt.errors))
-  ) {
-    currentOpts.exportLocAsMunicipality = true;
+    // Step A: SefinNacional 1.6.0 (NT 009) expects <finNFSe> before <cLocEmi> and <indDest> before <serv>
+    if (
+      !currentOpts.nt009Mode &&
+      ((/cLocEmi|cMotivoEmisTI/i.test(txt) && /finNFSe/i.test(txt)) ||
+        (/infDPS/i.test(txt) && /indDest/i.test(txt)))
+    ) {
+      currentOpts.nt009Mode = true;
+      currentOpts.tribStyle = 'nt009Flat';
+      changed = true;
+    } else if (
+      currentOpts.nt009Mode &&
+      !currentOpts.keepFinNfseInIbsCbs &&
+      /IBSCBS/i.test(txt) &&
+      /finNFSe/i.test(txt)
+    ) {
+      currentOpts.keepFinNfseInIbsCbs = true;
+      changed = true;
+    } else if (
+      currentOpts.nt009Mode &&
+      !currentOpts.keepIndDestInIbsCbs &&
+      /IBSCBS/i.test(txt) &&
+      /indDest/i.test(txt)
+    ) {
+      currentOpts.keepIndDestInIbsCbs = true;
+      changed = true;
+    } else if (
+      /trib|gIBSCBS|CST|cClassTrib/i.test(txt) &&
+      /(schema|xsd|esperad|invalid|inv[aá]lid|elemento|RNG6110|E1235)/i.test(txt)
+    ) {
+      if (currentOpts.tribStyle === 'nt009Flat') {
+        currentOpts.tribStyle = 'wrapped';
+        changed = true;
+      } else if (currentOpts.tribStyle === 'wrapped') {
+        currentOpts.tribStyle = 'cClassBeforeG';
+        changed = true;
+      }
+    } else if (
+      !currentOpts.includeIm &&
+      hasImNumber &&
+      attempt.errors.some(
+        e =>
+          e.codigo === 'E0119' ||
+          e.codigo === 'E0121' ||
+          /inscri[cç][aã]o municipal.*obrigat|im.*deve ser informad/i.test(e.descricao || '')
+      )
+    ) {
+      currentOpts.includeIm = true;
+      changed = true;
+    } else if (
+      !currentOpts.exportLocAsMunicipality &&
+      /cPaisPrestacao|cLocPrestacao/i.test(txt)
+    ) {
+      currentOpts.exportLocAsMunicipality = true;
+      changed = true;
+    } else if (
+      !currentOpts.omitCPaisResult &&
+      /cPaisResult/i.test(txt)
+    ) {
+      currentOpts.omitCPaisResult = true;
+      changed = true;
+    }
+
+    if (!changed) break;
     attempt = await buildSignAndSend(currentOpts);
   }
 
