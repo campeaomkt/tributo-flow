@@ -324,7 +324,7 @@ export function buildNfeXml(
   const ieEmit = digitsOnly(input.company.stateRegistration || '264108787');
   const serieNum = Math.max(1, Math.min(999, Number(input.series) || 2));
   const nNFNum = Math.max(1, Number(input.nfeNumber) || 1);
-  const dhEmi = formatBrasiliaIso(new Date());
+  const dhEmi = formatBrasiliaIso(new Date(Date.now() - 180 * 1000));
   const aamm = `${dhEmi.slice(2, 4)}${dhEmi.slice(5, 7)}`;
   const cNF = generateValidCNf(nNFNum);
 
@@ -952,7 +952,7 @@ export async function cancelNfeOnSefaz(params: {
 
   const cnpj = digitsOnly(params.cnpjAutor).padStart(14, '0').slice(-14);
   const tpAmb = params.environment === 'PRODUCAO' ? '1' : '2';
-  const dhEvento = formatBrasiliaIso(new Date());
+  const dhEvento = formatBrasiliaIso(new Date(Date.now() - 180 * 1000));
   const eventId = `ID110111${chNFe}01`;
 
   let xJust = escapeXml(

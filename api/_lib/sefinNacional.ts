@@ -447,6 +447,10 @@ export interface BuildDpsOptions {
   exportLocAsMunicipality?: boolean;
   omitCPaisResult?: boolean;
   includeVFatura?: boolean;
+  omitCIndOp?: boolean;
+  omitIndFinal?: boolean;
+  omitIbsCbs?: boolean;
+  overrideDhEmiMs?: number;
 }
 
 export function buildDpsXml(
@@ -466,8 +470,11 @@ export function buildDpsXml(
   // TSIdDPS: "DPS" + cLocEmi(7) + tpInsc(1: "2"=CNPJ) + nInsc(14) + serie(5) + nDPS(15) = 48 chars
   const dpsId = `DPS${cLocEmi}2${cnpjPrest}${serieStr.padStart(5, '0')}${nDpsStr.padStart(15, '0')}`;
 
-  // Use current Brasilia time for dhEmi so Sefin doesn't reject future/stale timestamps
-  const nowBrtIso = formatBrasiliaIso(new Date());
+  // Subtract 3 minutes by default so container clock drift never triggers E0008 ("data posterior ao processamento")
+  const emiDate = options?.overrideDhEmiMs
+    ? new Date(options.overrideDhEmiMs)
+    : new Date(Date.now() - 180 * 1000);
+  const nowBrtIso = formatBrasiliaIso(emiDate);
   const dCompet = nowBrtIso.slice(0, 10);
 
   // Tax regime tags for Simples Nacional / MEI / Normal
@@ -615,7 +622,7 @@ export function buildDpsXml(
   const headerIndDestTag = isNt009 ? `<indDest>${indDestVal}</indDest>` : '';
 
   let ibsCbsTag = '';
-  if (includeReforma) {
+  if (includeReforma && !options?.omitIbsCbs) {
     const ibsFinNfseTag =
       !isNt009 || options?.keepFinNfseInIbsCbs
         ? `<finNFSe>${finNFSeVal}</finNFSe>`
@@ -624,7 +631,8 @@ export function buildDpsXml(
       !isNt009 || options?.keepIndDestInIbsCbs
         ? `<indDest>${indDestVal}</indDest>`
         : '';
-    // Exportação: Uso ou consumo pessoal = Sim (1), cIndOp = 100302, CST = 410, cClassTrib = 410004
+    // Exportação: Uso ou consumo pessoal = Sim (1), CST = 410, cClassTrib = 410004
+    // Em SefinNacional_1.6.0 (NT 009, regra E0859), cIndOp NÃO deve ser enviado quando há não-tributação IBS/CBS (CST 400/410)
     const indFinal = isExport ? '1' : (input.company.ibsCbsIndFinal === '0' ? '0' : '1');
     const cIndOpRaw = isExport
       ? (input.company.nfseExportIbsCbsIndOp || '100302')
@@ -644,6 +652,9 @@ export function buildDpsXml(
     const cClassDigits = digitsOnly(cClassRaw);
     const cClassTrib = cClassDigits.length === 6 ? cClassDigits : (isExport ? '410004' : '000001');
 
+    const indFinalTag = options?.omitIndFinal ? '' : `<indFinal>${indFinal}</indFinal>`;
+    const cIndOpTag = options?.omitCIndOp ? '' : `<cIndOp>${cIndOp}</cIndOp>`;
+
     const tribStyle = options?.tribStyle || (isNt009 ? 'nt009Flat' : 'wrapped');
     const tribInner =
       tribStyle === 'nt009Flat'
@@ -655,8 +666,8 @@ export function buildDpsXml(
     ibsCbsTag =
       `<IBSCBS>` +
       `${ibsFinNfseTag}` +
-      `<indFinal>${indFinal}</indFinal>` +
-      `<cIndOp>${cIndOp}</cIndOp>` +
+      `${indFinalTag}` +
+      `${cIndOpTag}` +
       `${ibsIndDestTag}` +
       `<valores><trib>${tribInner}</trib></valores>` +
       `</IBSCBS>`;
@@ -1135,8 +1146,9 @@ export async function transmitDpsToSefin(
   };
 
   // 2–5. Send NT 007 (current Production) layout first without <IM> (fixes E0120 for Anitápolis/SC).
-  // Automatically adapts up to 6 steps for SefinNacional_1.6.0 (NT 009 XSD 2026-11-24: finNFSe/indDest in infDPS,
-  // cNBS before xDescServ, comExt without vServMoeda, flat CST/cClassTrib) and exportation business rules.
+  // Automatically adapts up to 8 steps for SefinNacional_1.6.0 (NT 009 XSD 2026-11-24: finNFSe/indDest in infDPS,
+  // cNBS before xDescServ, comExt without vServMoeda, flat CST/cClassTrib, rule E0859 cIndOp omission on CST 400/410)
+  // and exportation business rules.
   const currentOpts: BuildDpsOptions = {
     includeIm: false,
     nt009Mode: false,
@@ -1146,14 +1158,28 @@ export async function transmitDpsToSefin(
     exportLocAsMunicipality: false,
     omitCPaisResult: false,
     includeVFatura: false,
+    omitCIndOp: false,
+    omitIndFinal: false,
+    omitIbsCbs: false,
   };
+  const triedConfigs = new Set<string>([JSON.stringify(currentOpts)]);
   let attempt = await buildSignAndSend(currentOpts);
 
   const errTextOf = (errs: SefinErrorItem[]) =>
     errs.map(e => `${e.codigo} ${e.descricao} ${e.complemento || ''}`).join(' | ');
   const hasImNumber = Boolean(digitsOnly(input.company.municipalRegistration));
+  const rawCountry = (input.customer.country || '').trim().toUpperCase();
+  const isExportOp =
+    Boolean(input.isInternational) ||
+    (rawCountry.length > 0 && rawCountry !== 'BR' && rawCountry !== 'BRA' && rawCountry !== 'BRASIL' && rawCountry !== 'BRAZIL') ||
+    (input.customer.state || '').trim().toUpperCase() === 'EX';
+  const effectiveCst = digitsOnly(
+    isExportOp
+      ? (input.company.nfseExportIbsCbsCst || '410')
+      : (input.company.ibsCbsCst || '000')
+  );
 
-  for (let step = 0; step < 6 && attempt.errors.length > 0; step++) {
+  for (let step = 0; step < 8 && attempt.errors.length > 0; step++) {
     const txt = errTextOf(attempt.errors);
     let changed = false;
 
@@ -1167,6 +1193,38 @@ export async function transmitDpsToSefin(
     ) {
       currentOpts.nt009Mode = true;
       currentOpts.tribStyle = 'nt009Flat';
+      // NT 009 rule E0859: non-taxed CSTs (400/410, e.g. Exportação) disallow <cIndOp>
+      if (effectiveCst === '400' || effectiveCst === '410') {
+        currentOpts.omitCIndOp = true;
+      }
+      changed = true;
+    } else if (
+      !currentOpts.omitCIndOp &&
+      (attempt.errors.some(e => e.codigo === 'E0859') ||
+        (/cIndOp/i.test(txt) && /(n[aã]o\s*[eé]\s*permitid|n[aã]o tributa[cç][aã]o|indevid)/i.test(txt)))
+    ) {
+      currentOpts.omitCIndOp = true;
+      changed = true;
+    } else if (
+      currentOpts.omitCIndOp &&
+      (attempt.errors.some(e => e.codigo === 'E0860') ||
+        (/cIndOp/i.test(txt) && /obrigat/i.test(txt)))
+    ) {
+      currentOpts.omitCIndOp = false;
+      changed = true;
+    } else if (
+      !currentOpts.omitIndFinal &&
+      /indFinal/i.test(txt) &&
+      /(n[aã]o\s*[eé]\s*permitid|n[aã]o tributa[cç][aã]o|indevid)/i.test(txt)
+    ) {
+      currentOpts.omitIndFinal = true;
+      changed = true;
+    } else if (
+      currentOpts.omitIndFinal &&
+      /indFinal/i.test(txt) &&
+      /obrigat/i.test(txt)
+    ) {
+      currentOpts.omitIndFinal = false;
       changed = true;
     } else if (
       currentOpts.nt009Mode &&
@@ -1221,6 +1279,14 @@ export async function transmitDpsToSefin(
       currentOpts.exportLocAsMunicipality = true;
       changed = true;
     } else if (
+      attempt.errors.some(e => e.codigo === 'E0008') ||
+      /posterior [àa] data do seu processamento|dhEmi.*posterior/i.test(txt)
+    ) {
+      const serverTs = Date.parse(String(attempt.parsedJson?.dataHoraProcessamento || ''));
+      const baseMs = Number.isFinite(serverTs) ? serverTs : (currentOpts.overrideDhEmiMs || Date.now());
+      currentOpts.overrideDhEmiMs = baseMs - 120 * 1000;
+      changed = true;
+    } else if (
       !currentOpts.omitCPaisResult &&
       /cPaisResult|pa[ií]s.*resultado/i.test(txt)
     ) {
@@ -1228,7 +1294,9 @@ export async function transmitDpsToSefin(
       changed = true;
     }
 
-    if (!changed) break;
+    const sigKey = JSON.stringify(currentOpts);
+    if (!changed || triedConfigs.has(sigKey)) break;
+    triedConfigs.add(sigKey);
     attempt = await buildSignAndSend(currentOpts);
   }
 
@@ -1348,7 +1416,7 @@ export async function cancelNfseOnSefin(params: {
   const cnpjAutor = digitsOnly(params.cnpjAutor).padStart(14, '0').slice(-14);
   const nPedRegEventoTag = '1';
   const eventId = `PRE${cleanChave}101101001`;
-  const dhEvento = formatBrasiliaIso(new Date());
+  const dhEvento = formatBrasiliaIso(new Date(Date.now() - 180 * 1000));
   const cMotivo = params.motivoCode || '2';
   const rawMotivo = escapeXml(params.motivoDesc || 'Cancelamento automatico por reembolso ou estorno confirmado na plataforma');
   const xMotivo = (rawMotivo.length >= 15 ? rawMotivo : `${rawMotivo} - estorno confirmado`).slice(0, 255);
