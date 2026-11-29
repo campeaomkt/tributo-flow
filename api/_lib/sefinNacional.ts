@@ -227,12 +227,16 @@ async function lookupCepViaCep(cepDigits: string): Promise<ViaCepResolved | null
 
 export function escapeXml(value: string): string {
   return String(value ?? '')
+    .replace(/[–—]/g, '-')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\u0020-\u00FF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;')
-    .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -442,6 +446,7 @@ export interface BuildDpsOptions {
   tribStyle?: 'wrapped' | 'nt009Flat' | 'cClassBeforeG';
   exportLocAsMunicipality?: boolean;
   omitCPaisResult?: boolean;
+  includeVFatura?: boolean;
 }
 
 export function buildDpsXml(
@@ -552,9 +557,13 @@ export function buildDpsXml(
   const xDescServ = escapeXml(input.description || 'Curso, treinamento e material educacional digital').slice(0, 2000);
   const vServ = Number(input.grossAmount || 0).toFixed(2);
 
+  const isNt009 = Boolean(options?.nt009Mode);
+
   // Comércio Exterior (<comExt>) for NFS-e Internacional (Diego Neves exact settings):
   // mdPrestacao=4 (Consumo no Exterior), vincPrest=0 (Sem vínculo), mecAFComexP=01 (Nenhum),
   // mecAFComexT=01 (Nenhum), movTempBens=1 (Não), mdic=0 (Não enviar ao MDIC)
+  // NOTE: In NT 009 (SefinNacional 1.6.0, XSD 2026-11-24), <vServMoeda> was removed from TCComExterior
+  // and replaced by optional <nFatura> / <vFatura> (Decreto 12.955/2026). NT 007 still uses <vServMoeda>.
   const currencyBacenMap: Record<string, string> = {
     USD: '220',
     EUR: '978',
@@ -568,12 +577,17 @@ export function buildDpsXml(
     const origCurr = (input.originalCurrency || 'USD').trim().toUpperCase();
     const tpMoeda = currencyBacenMap[origCurr] || '220';
     const vServMoeda = Number(input.originalAmount && input.originalAmount > 0 ? input.originalAmount : input.grossAmount || 0).toFixed(2);
+    const foreignAmountTag = isNt009
+      ? options?.includeVFatura
+        ? `<vFatura>${vServMoeda}</vFatura>`
+        : ''
+      : `<vServMoeda>${vServMoeda}</vServMoeda>`;
     comExtTag =
       `<comExt>` +
       `<mdPrestacao>4</mdPrestacao>` +
       `<vincPrest>0</vincPrest>` +
       `<tpMoeda>${tpMoeda}</tpMoeda>` +
-      `<vServMoeda>${vServMoeda}</vServMoeda>` +
+      `${foreignAmountTag}` +
       `<mecAFComexP>01</mecAFComexP>` +
       `<mecAFComexT>01</mecAFComexT>` +
       `<movTempBens>1</movTempBens>` +
@@ -589,10 +603,14 @@ export function buildDpsXml(
   const rawNbsDigits = digitsOnly(input.company.cNbs || '122051900');
   const cNbs = (rawNbsDigits.length === 9 ? rawNbsDigits : rawNbsDigits.padEnd(9, '0').slice(0, 9)) || '122051900';
   const cNbsTag = includeReforma ? `<cNBS>${cNbs}</cNBS>` : '';
+  // NT 009 (XSD 2026-11-24 TCCServ): cTribNac -> cTribMun? -> cNBS? -> cIntContrib? -> xDescServ
+  // NT 007 (Production 1.5.x):       cTribNac -> cTribMun? -> xDescServ -> cNBS?
+  const cServTag = isNt009
+    ? `<cServ><cTribNac>${cTribNac}</cTribNac>${cNbsTag}<xDescServ>${xDescServ}</xDescServ></cServ>`
+    : `<cServ><cTribNac>${cTribNac}</cTribNac><xDescServ>${xDescServ}</xDescServ>${cNbsTag}</cServ>`;
 
   const finNFSeVal = digitsOnly(input.company.ibsCbsFinNfse || '0').slice(0, 1) || '0';
   const indDestVal = digitsOnly(input.company.ibsCbsIndDest || '0').slice(0, 1) || '0';
-  const isNt009 = Boolean(options?.nt009Mode);
   const headerFinNfseTag = isNt009 ? `<finNFSe>${finNFSeVal}</finNFSe>` : '';
   const headerIndDestTag = isNt009 ? `<indDest>${indDestVal}</indDest>` : '';
 
@@ -698,7 +716,7 @@ export function buildDpsXml(
     `${headerIndDestTag}` +
     `<serv>` +
     `${locPrestTag}` +
-    `<cServ><cTribNac>${cTribNac}</cTribNac><xDescServ>${xDescServ}</xDescServ>${cNbsTag}</cServ>` +
+    `${cServTag}` +
     `${comExtTag}` +
     `</serv>` +
     `<valores>` +
@@ -1117,7 +1135,8 @@ export async function transmitDpsToSefin(
   };
 
   // 2–5. Send NT 007 (current Production) layout first without <IM> (fixes E0120 for Anitápolis/SC).
-  // Automatically adapts up to 5 steps for SefinNacional_1.6.0 (NT 009: finNFSe + indDest in infDPS, CST/cClassTrib placement) and exportation rules.
+  // Automatically adapts up to 6 steps for SefinNacional_1.6.0 (NT 009 XSD 2026-11-24: finNFSe/indDest in infDPS,
+  // cNBS before xDescServ, comExt without vServMoeda, flat CST/cClassTrib) and exportation business rules.
   const currentOpts: BuildDpsOptions = {
     includeIm: false,
     nt009Mode: false,
@@ -1126,6 +1145,7 @@ export async function transmitDpsToSefin(
     tribStyle: 'wrapped',
     exportLocAsMunicipality: false,
     omitCPaisResult: false,
+    includeVFatura: false,
   };
   let attempt = await buildSignAndSend(currentOpts);
 
@@ -1133,18 +1153,27 @@ export async function transmitDpsToSefin(
     errs.map(e => `${e.codigo} ${e.descricao} ${e.complemento || ''}`).join(' | ');
   const hasImNumber = Boolean(digitsOnly(input.company.municipalRegistration));
 
-  for (let step = 0; step < 5 && attempt.errors.length > 0; step++) {
+  for (let step = 0; step < 6 && attempt.errors.length > 0; step++) {
     const txt = errTextOf(attempt.errors);
     let changed = false;
 
-    // Step A: SefinNacional 1.6.0 (NT 009) expects <finNFSe> before <cLocEmi> and <indDest> before <serv>
+    // Step A: SefinNacional 1.6.0 (NT 009 XSD 2026-11-24)
     if (
       !currentOpts.nt009Mode &&
       ((/cLocEmi|cMotivoEmisTI/i.test(txt) && /finNFSe/i.test(txt)) ||
-        (/infDPS/i.test(txt) && /indDest/i.test(txt)))
+        (/infDPS/i.test(txt) && /indDest/i.test(txt)) ||
+        (/cServ/i.test(txt) && /cNBS/i.test(txt)) ||
+        (/comExt/i.test(txt) && /vServMoeda/i.test(txt)))
     ) {
       currentOpts.nt009Mode = true;
       currentOpts.tribStyle = 'nt009Flat';
+      changed = true;
+    } else if (
+      currentOpts.nt009Mode &&
+      !currentOpts.includeVFatura &&
+      /vFatura|valor da fatura/i.test(txt)
+    ) {
+      currentOpts.includeVFatura = true;
       changed = true;
     } else if (
       currentOpts.nt009Mode &&
@@ -1187,13 +1216,13 @@ export async function transmitDpsToSefin(
       changed = true;
     } else if (
       !currentOpts.exportLocAsMunicipality &&
-      /cPaisPrestacao|cLocPrestacao/i.test(txt)
+      /cPaisPrestacao|cLocPrestacao|pa[ií]s de presta[cç][aã]o|local de presta[cç][aã]o|munic[ií]pio de presta[cç][aã]o/i.test(txt)
     ) {
       currentOpts.exportLocAsMunicipality = true;
       changed = true;
     } else if (
       !currentOpts.omitCPaisResult &&
-      /cPaisResult/i.test(txt)
+      /cPaisResult|pa[ií]s.*resultado/i.test(txt)
     ) {
       currentOpts.omitCPaisResult = true;
       changed = true;
