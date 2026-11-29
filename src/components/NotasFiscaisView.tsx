@@ -184,14 +184,32 @@ export const NotasFiscaisView: React.FC = () => {
   const handleBatchTransmit = async () => {
     const pendingSelected = selectedIds.filter(id => {
       const inv = invoices.find(i => i.id === id);
-      return inv?.status === 'PENDENTE';
+      if (!inv || inv.status !== 'PENDENTE') return false;
+      const isSim = Boolean(
+        inv.isSimulated || inv.id.startsWith('inv_sim_') || inv.saleId.startsWith('sale_sim_')
+      );
+      if (isSim && currentEnv === 'PRODUCAO') return false;
+      return true;
     });
 
     if (pendingSelected.length === 0) {
+      const hasSimInSelection = selectedIds.some(id => {
+        const inv = invoices.find(i => i.id === id);
+        return Boolean(
+          inv?.status === 'PENDENTE' &&
+            (inv.isSimulated || inv.id.startsWith('inv_sim_') || inv.saleId.startsWith('sale_sim_'))
+        );
+      });
       setFeedbackBanner({
-        type: 'info',
-        title: 'Nenhuma nota pendente selecionada',
-        message: 'Selecione uma ou mais notas com status PENDENTE para transmitir à Sefin Nacional.',
+        type: hasSimInSelection && currentEnv === 'PRODUCAO' ? 'error' : 'info',
+        title:
+          hasSimInSelection && currentEnv === 'PRODUCAO'
+            ? 'Notas simuladas bloqueadas em Produção'
+            : 'Nenhuma nota pendente selecionada',
+        message:
+          hasSimInSelection && currentEnv === 'PRODUCAO'
+            ? 'Notas geradas pelo Simulador JAMAIS podem ser emitidas em Produção Oficial. Mude para Homologação para testá-las.'
+            : 'Selecione uma ou mais notas com status PENDENTE para transmitir à Sefin Nacional.',
       });
       return;
     }
@@ -750,6 +768,14 @@ export const NotasFiscaisView: React.FC = () => {
                               🌎 Export.
                             </span>
                           )}
+                          {(inv.isSimulated || inv.id.startsWith('inv_sim_') || inv.saleId.startsWith('sale_sim_')) && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300 font-sans"
+                              title="Nota criada no Simulador: bloqueada para emissão em Produção"
+                            >
+                              🧪 Simulada
+                            </span>
+                          )}
                         </div>
                         <span className="text-[10px] text-slate-400 block">
                           Série {inv.series || '2'} • nº {inv.rpsNumber}
@@ -842,43 +868,58 @@ export const NotasFiscaisView: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
-                        {inv.status === 'PENDENTE' && (
-                          <button
-                            onClick={() => handleDirectTransmit(inv.id)}
-                            disabled={transmittingId === inv.id}
-                            className={`px-2.5 py-1.5 rounded font-bold text-[11px] inline-flex items-center gap-1 shadow-xs disabled:opacity-50 ${
-                              currentEnv === 'HOMOLOGACAO'
-                                ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
-                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                            }`}
-                            title={
-                              inv.model === 'NF-e'
-                                ? currentEnv === 'HOMOLOGACAO'
-                                  ? 'Transmitir NF-e 55 de TESTE para SEFAZ-SC / SVRS Homologação'
-                                  : 'Transmitir NF-e 55 OFICIAL para SEFAZ-SC / SVRS Produção'
-                                : currentEnv === 'HOMOLOGACAO'
-                                ? 'Transmitir DPS de TESTE para Produção Restrita (sefin.producaorestrita.nfse.gov.br)'
-                                : 'Transmitir DPS OFICIAL para Produção (sefin.nfse.gov.br)'
-                            }
-                          >
-                            {transmittingId === inv.id ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Zap className="w-3 h-3" />
-                            )}
-                            <span>
-                              {transmittingId === inv.id
-                                ? 'Transmitindo...'
-                                : inv.model === 'NF-e'
-                                ? currentEnv === 'HOMOLOGACAO'
-                                  ? 'Testar na SEFAZ'
-                                  : 'Transmitir NF-e'
-                                : currentEnv === 'HOMOLOGACAO'
-                                ? 'Testar na Sefin'
-                                : 'Transmitir Oficial'}
-                            </span>
-                          </button>
-                        )}
+                        {inv.status === 'PENDENTE' && (() => {
+                          const isSimLockedInProd =
+                            currentEnv === 'PRODUCAO' &&
+                            Boolean(
+                              inv.isSimulated ||
+                                inv.id.startsWith('inv_sim_') ||
+                                inv.saleId.startsWith('sale_sim_')
+                            );
+                          return (
+                            <button
+                              onClick={() => handleDirectTransmit(inv.id)}
+                              disabled={transmittingId === inv.id || isSimLockedInProd}
+                              className={`px-2.5 py-1.5 rounded font-bold text-[11px] inline-flex items-center gap-1 shadow-xs disabled:opacity-50 ${
+                                isSimLockedInProd
+                                  ? 'bg-slate-200 text-slate-600 cursor-not-allowed'
+                                  : currentEnv === 'HOMOLOGACAO'
+                                  ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              }`}
+                              title={
+                                isSimLockedInProd
+                                  ? 'Bloqueado: notas simuladas pelo app JAMAIS podem ser emitidas em Produção Oficial. Altere para Homologação.'
+                                  : inv.model === 'NF-e'
+                                  ? currentEnv === 'HOMOLOGACAO'
+                                    ? 'Transmitir NF-e 55 de TESTE para SEFAZ-SC / SVRS Homologação'
+                                    : 'Transmitir NF-e 55 OFICIAL para SEFAZ-SC / SVRS Produção'
+                                  : currentEnv === 'HOMOLOGACAO'
+                                  ? 'Transmitir DPS de TESTE para Produção Restrita (sefin.producaorestrita.nfse.gov.br)'
+                                  : 'Transmitir DPS OFICIAL para Produção (sefin.nfse.gov.br)'
+                              }
+                            >
+                              {transmittingId === inv.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Zap className="w-3 h-3" />
+                              )}
+                              <span>
+                                {isSimLockedInProd
+                                  ? 'Bloq. Produção'
+                                  : transmittingId === inv.id
+                                  ? 'Transmitindo...'
+                                  : inv.model === 'NF-e'
+                                  ? currentEnv === 'HOMOLOGACAO'
+                                    ? 'Testar na SEFAZ'
+                                    : 'Transmitir NF-e'
+                                  : currentEnv === 'HOMOLOGACAO'
+                                  ? 'Testar na Sefin'
+                                  : 'Transmitir Oficial'}
+                              </span>
+                            </button>
+                          );
+                        })()}
                         {(inv.status === 'EMITIDA' || inv.soapRequestXml || inv.lastTransmissionError) && (
                           <button
                             onClick={() => setSelectedInvoiceForSoapLogs(inv)}

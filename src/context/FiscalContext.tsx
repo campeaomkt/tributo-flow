@@ -159,7 +159,7 @@ interface FiscalContextType {
     customerState?: string;
   }) => void;
   simulateRefund: (saleId: string) => void;
-  processKiwifyWebhook: (payload: any) => void;
+  processKiwifyWebhook: (payload: any, options?: { isSimulated?: boolean }) => void;
   processHotmartWebhook: (payload: any) => void;
   syncKiwifySales: (override?: {
     clientId?: string;
@@ -1027,6 +1027,49 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!inv) throw new Error('Nota fiscal não encontrada.');
 
     const linkedSale = salesRef.current.find(s => s.id === inv.saleId);
+    const isSimulatedNote =
+      Boolean(inv.isSimulated) ||
+      Boolean(linkedSale?.isSimulated) ||
+      inv.id.startsWith('inv_sim_') ||
+      inv.saleId.startsWith('sale_sim_') ||
+      Boolean(linkedSale?.id?.startsWith('sale_sim_'));
+
+    if (isSimulatedNote && effectiveEnv === 'PRODUCAO') {
+      const blockedMsg =
+        'Bloqueio de segurança: notas simuladas pelo app JAMAIS podem ser emitidas em Produção Oficial. Altere para Homologação para testar.';
+      setInvoices(prev => {
+        const updated = prev.map(i =>
+          i.id === invoiceId
+            ? {
+                ...i,
+                lastTransmissionError: blockedMsg,
+                sefinErrors: [{ codigo: 'SIMULATED_PROD_BLOCKED', descricao: blockedMsg }],
+              }
+            : i
+        );
+        invoicesRef.current = updated;
+        return updated;
+      });
+      return {
+        success: false,
+        httpStatus: 403,
+        officialNumber: inv.number,
+        municipalProtocol: '',
+        municipalAuthCode: '',
+        municipalUrl: '',
+        authorizedAt: '',
+        provider: 'PADRAO_NACIONAL',
+        environment: effectiveEnv,
+        endpointUrl: '',
+        dpsId: '',
+        soapRequestXml: '',
+        soapResponseXml: '',
+        signedXml: '',
+        errors: [{ codigo: 'SIMULATED_PROD_BLOCKED', descricao: blockedMsg }],
+        message: blockedMsg,
+      };
+    }
+
     const resolvedCategory = inv.productCategory || getProductFiscalCategory(inv.productName, inv.productId);
     const isNfe55 = inv.model === 'NF-e' || resolvedCategory === 'EBOOK';
 
@@ -1520,6 +1563,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       customer: newCustomer,
       invoiceId: invId,
       invoiceStatus: invStatus,
+      isSimulated: true,
     };
 
     const taxes = calculateTaxes(input.amount, activeComp);
@@ -1544,8 +1588,10 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       cfop,
       ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
       status: invStatus,
+      environment: 'HOMOLOGACAO',
+      isSimulated: true,
       issuedAt: formattedDate,
-      scheduledFor: `${formattedWarranty} (Aguardando Transmissão)`,
+      scheduledFor: `${formattedWarranty} (Aguardando Transmissão — Homologação)`,
       customer: newCustomer,
       productName: input.productName,
       description: isEbook
@@ -1585,7 +1631,8 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
-  const processKiwifyWebhook = (payload: any) => {
+  const processKiwifyWebhook = (payload: any, options?: { isSimulated?: boolean }) => {
+    const isSimulatedCall = Boolean(options?.isSimulated);
     try {
       const order = payload.order || payload;
       const orderId = order.order_id || `KW-${Date.now()}`;
@@ -1716,8 +1763,9 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      const saleId = `sale_kw_${Date.now()}`;
-      const invId = `inv_kw_${Date.now()}`;
+      const tsSuffix = Date.now();
+      const saleId = isSimulatedCall ? `sale_sim_kw_${tsSuffix}` : `sale_kw_${tsSuffix}`;
+      const invId = isSimulatedCall ? `inv_sim_kw_${tsSuffix}` : `inv_kw_${tsSuffix}`;
 
       // Invoices remain PENDENTE until transmitted
       const invStatus: 'EMITIDA' | 'PENDENTE' = 'PENDENTE';
@@ -1727,7 +1775,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const isEbook = category === 'EBOOK';
 
       const newCustomer = {
-        id: `cust_${Date.now()}`,
+        id: `cust_${tsSuffix}`,
         name: customerName,
         document: customerDoc,
         email: customerEmail,
@@ -1754,6 +1802,7 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         customer: newCustomer,
         invoiceId: invId,
         invoiceStatus: invStatus,
+        isSimulated: isSimulatedCall || undefined,
       };
 
       const taxes = calculateTaxes(amount, activeComp);
@@ -1775,6 +1824,8 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cfop,
         ncm: isEbook ? (activeComp.nfeEbookNcm || '49019900') : undefined,
         status: invStatus,
+        environment: isSimulatedCall ? 'HOMOLOGACAO' : undefined,
+        isSimulated: isSimulatedCall || undefined,
         issuedAt: formattedDate,
         scheduledFor: `${formattedWarranty} (Aguardando Transmissão)`,
         customer: newCustomer,
@@ -2650,6 +2701,17 @@ export const FiscalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const sale = salesById.get(inv.saleId);
         if (!sale) return false;
         if (sale.status === 'refunded' || sale.status === 'cancelled') return false;
+
+        // Hard safety rule: simulated invoices can NEVER be auto-transmitted to Production
+        const isSimulatedNote =
+          Boolean(inv.isSimulated) ||
+          Boolean(sale.isSimulated) ||
+          inv.id.startsWith('inv_sim_') ||
+          inv.saleId.startsWith('sale_sim_') ||
+          sale.id.startsWith('sale_sim_');
+        if (isSimulatedNote && (activeCompany.fiscalEnvironment || 'HOMOLOGACAO') === 'PRODUCAO') {
+          return false;
+        }
 
         const baseDate = parseLocalTimestamp(sale.paidAt || sale.createdAt || inv.issuedAt);
         if (!baseDate) return false;

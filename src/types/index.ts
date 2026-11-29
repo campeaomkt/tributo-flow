@@ -110,6 +110,7 @@ export interface Sale {
   customer: Customer;
   invoiceId?: string;
   invoiceStatus?: InvoiceStatus;
+  isSimulated?: boolean;
 }
 
 export interface TaxBreakdown {
@@ -186,6 +187,7 @@ export interface FiscalInvoice {
   soapRequestXml?: string;
   soapResponseXml?: string;
   signedXml?: string;
+  isSimulated?: boolean;
 }
 
 export interface CompanySettings {

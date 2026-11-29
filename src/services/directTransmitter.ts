@@ -127,6 +127,13 @@ export async function transmitDirectToPrefeitura(
     effectiveTaxRate: invoice.taxes?.effectiveRate ?? 6.0,
     issRate: invoice.taxes?.issRate ?? company.defaultIssRate ?? 2.0,
     isInternational: Boolean(invoice.isInternational || invoice.customer.isInternational),
+    isSimulated: Boolean(
+      invoice.isSimulated ||
+        invoice.id?.startsWith('inv_sim_') ||
+        invoice.saleId?.startsWith('sale_sim_')
+    ),
+    saleId: invoice.saleId,
+    invoiceId: invoice.id,
     originalCurrency: invoice.originalCurrency,
     originalAmount: invoice.originalAmount,
     customer: {
@@ -474,6 +481,13 @@ export async function transmitNfeDirect(
     grossAmount: invoice.grossAmount,
     paymentMethod: paymentMethod || 'CARTAO_CREDITO',
     isInternational: Boolean(invoice.isInternational || invoice.customer.isInternational),
+    isSimulated: Boolean(
+      invoice.isSimulated ||
+        invoice.id?.startsWith('inv_sim_') ||
+        invoice.saleId?.startsWith('sale_sim_')
+    ),
+    saleId: invoice.saleId,
+    invoiceId: invoice.id,
     originalCurrency: invoice.originalCurrency,
     originalAmount: invoice.originalAmount,
     customer: {

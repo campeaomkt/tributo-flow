@@ -112,6 +112,23 @@ async function startServer() {
       if (!dpsInput || typeof dpsInput !== 'object') {
         return res.status(400).json({ success: false, message: 'Dados da DPS não enviados.' });
       }
+      const isSimDps =
+        Boolean(dpsInput.isSimulated) ||
+        String(dpsInput.saleId || '').startsWith('sale_sim_') ||
+        String(dpsInput.invoiceId || '').startsWith('inv_sim_');
+      if (isSimDps && dpsInput.environment === 'PRODUCAO') {
+        return res.status(403).json({
+          success: false,
+          httpStatus: 403,
+          errors: [
+            {
+              codigo: 'SIMULATED_PROD_BLOCKED',
+              descricao: 'Bloqueio de segurança: notas simuladas pelo app JAMAIS podem ser emitidas em Produção Oficial.',
+            },
+          ],
+          message: 'Bloqueio de segurança: notas simuladas pelo app JAMAIS podem ser emitidas em Produção Oficial.',
+        });
+      }
       const result = await transmitDpsToSefin(dpsInput, pfxBase64, certPassword);
       return res.status(200).json(result);
     } catch (err: any) {
@@ -230,6 +247,23 @@ async function startServer() {
       const { nfeInput, pfxBase64, certPassword } = req.body || {};
       if (!nfeInput || typeof nfeInput !== 'object') {
         return res.status(400).json({ success: false, message: 'Dados da NF-e não enviados.' });
+      }
+      const isSimNfe =
+        Boolean(nfeInput.isSimulated) ||
+        String(nfeInput.saleId || '').startsWith('sale_sim_') ||
+        String(nfeInput.invoiceId || '').startsWith('inv_sim_');
+      if (isSimNfe && nfeInput.environment === 'PRODUCAO') {
+        return res.status(403).json({
+          success: false,
+          httpStatus: 403,
+          errors: [
+            {
+              codigo: 'SIMULATED_PROD_BLOCKED',
+              descricao: 'Bloqueio de segurança: notas simuladas pelo app JAMAIS podem ser emitidas em Produção Oficial.',
+            },
+          ],
+          message: 'Bloqueio de segurança: notas simuladas pelo app JAMAIS podem ser emitidas em Produção Oficial.',
+        });
       }
       const result = await transmitNfeToSefaz(nfeInput, pfxBase64, certPassword);
       return res.status(200).json(result);

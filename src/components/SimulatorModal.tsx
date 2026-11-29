@@ -171,8 +171,8 @@ export const SimulatorModal: React.FC<SimulatorModalProps> = ({ onClose }) => {
     setJsonError(null);
     try {
       const parsed = JSON.parse(rawJson);
-      processKiwifyWebhook(parsed);
-      setSimulatedSuccess('Venda real da Kiwify processada com sucesso! Venda registrada e Nota Fiscal gerada.');
+      processKiwifyWebhook(parsed, { isSimulated: true });
+      setSimulatedSuccess('Venda simulada registrada! Ela só poderá ser emitida em ambiente de Homologação (Teste).');
       setTimeout(() => {
         setSimulatedSuccess(null);
         onClose();
@@ -200,7 +200,7 @@ export const SimulatorModal: React.FC<SimulatorModalProps> = ({ onClose }) => {
             <div>
               <h2 className="font-bold text-base">Simulador de Webhook de Vendas</h2>
               <p className="text-xs text-purple-200">
-                Teste NF-e 55 (E-book), NFS-e (Curso) e Exportação (USD)
+                Somente Homologação (Teste) • Bloqueado para Produção Oficial
               </p>
             </div>
           </div>

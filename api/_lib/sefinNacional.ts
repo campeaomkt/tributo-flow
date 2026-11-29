@@ -45,6 +45,9 @@ export interface DpsInput {
   effectiveTaxRate: number; // e.g. 6.0
   issRate: number;
   isInternational?: boolean;
+  isSimulated?: boolean;
+  saleId?: string;
+  invoiceId?: string;
   originalCurrency?: string; // e.g. 'USD', 'EUR', 'BRL'
   originalAmount?: number; // original amount in foreign currency
   customer: {
@@ -1018,8 +1021,14 @@ async function mtlsRequest(options: {
 
 function parseSefinErrors(parsedJson: any): SefinErrorItem[] {
   if (!parsedJson || typeof parsedJson !== 'object') return [];
-  const rawList = parsedJson.erros || parsedJson.Erros || parsedJson.errors || [];
-  if (Array.isArray(rawList)) {
+  const rawList =
+    parsedJson.erros ||
+    parsedJson.Erros ||
+    (Array.isArray(parsedJson.erro) ? parsedJson.erro : undefined) ||
+    (Array.isArray(parsedJson.Erro) ? parsedJson.Erro : undefined) ||
+    parsedJson.errors ||
+    [];
+  if (Array.isArray(rawList) && rawList.length > 0) {
     return rawList.map((e: any) => ({
       codigo: String(e.Codigo || e.codigo || e.code || 'ERRO'),
       descricao: String(e.Descricao || e.descricao || e.message || JSON.stringify(e)),
@@ -1072,6 +1081,15 @@ export async function transmitDpsToSefin(
   certPassword?: string
 ): Promise<SefinTransmitResult> {
   const env: SefinEnvironment = input.environment === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO';
+  const isSimulatedNote =
+    Boolean(input.isSimulated) ||
+    String(input.saleId || '').startsWith('sale_sim_') ||
+    String(input.invoiceId || '').startsWith('inv_sim_');
+  if (isSimulatedNote && env === 'PRODUCAO') {
+    throw new Error(
+      'Bloqueio de segurança: notas simuladas pelo aplicativo JAMAIS podem ser emitidas em Produção Oficial. Altere para Homologação para testar.'
+    );
+  }
   const hostCfg = SEFIN_HOSTS[env];
   const endpointPath = '/SefinNacional/nfse';
   const endpointUrl = `https://${hostCfg.sefin}${endpointPath}`;
@@ -1400,7 +1418,7 @@ export async function cancelNfseOnSefin(params: {
   pfxBase64?: string;
   certPassword?: string;
 }): Promise<SefinCancelResult> {
-  const cleanChave = params.chaveAcesso.trim();
+  const cleanChave = params.chaveAcesso.trim().replace(/^NFS/i, '');
   if (!/^[A-Za-z0-9]{40,60}$/.test(cleanChave)) {
     throw new Error('Chave de acesso da NFS-e inválida para cancelamento na Sefin Nacional.');
   }
@@ -1414,66 +1432,99 @@ export async function cancelNfseOnSefin(params: {
   const parsedCert = parsePfxCertificate(creds.pfxBase64, creds.certPassword);
 
   const cnpjAutor = digitsOnly(params.cnpjAutor).padStart(14, '0').slice(-14);
-  const nPedRegEventoTag = '1';
-  const eventId = `PRE${cleanChave}101101001`;
-  const dhEvento = formatBrasiliaIso(new Date(Date.now() - 180 * 1000));
   const cMotivo = params.motivoCode || '2';
-  const rawMotivo = escapeXml(params.motivoDesc || 'Cancelamento automatico por reembolso ou estorno confirmado na plataforma');
+  const rawMotivo = escapeXml(
+    params.motivoDesc || 'Cancelamento automatico por reembolso ou estorno confirmado na plataforma'
+  );
   const xMotivo = (rawMotivo.length >= 15 ? rawMotivo : `${rawMotivo} - estorno confirmado`).slice(0, 255);
 
-  const rawEventXml =
-    `<?xml version="1.0" encoding="UTF-8"?>` +
-    `<pedRegEvento xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01">` +
-    `<infPedReg Id="${eventId}">` +
-    `<tpAmb>${env === 'PRODUCAO' ? '1' : '2'}</tpAmb>` +
-    `<verAplic>TributoFlow_1.1</verAplic>` +
-    `<dhEvento>${dhEvento}</dhEvento>` +
-    `<CNPJAutor>${cnpjAutor}</CNPJAutor>` +
-    `<chNFSe>${cleanChave}</chNFSe>` +
-    `<nPedRegEvento>${nPedRegEventoTag}</nPedRegEvento>` +
-    `<e101101>` +
-    `<xDesc>Cancelamento de NFS-e</xDesc>` +
-    `<cMotivo>${cMotivo}</cMotivo>` +
-    `<xMotivo>${xMotivo}</xMotivo>` +
-    `</e101101>` +
-    `</infPedReg>` +
-    `</pedRegEvento>`;
+  const sendCancelAttempt = async (opts: {
+    legacyV100?: boolean;
+    overrideDhEventoMs?: number;
+  }) => {
+    // Official v1.01 XSD (SefinNacional_1.6.0): Id = "PRE" + chNFSe(50) + tpEvento(6) = 59 chars, NO <nPedRegEvento>.
+    // Legacy v1.00 XSD (fallback if ever needed): Id = "PRE" + chNFSe + "101101001" + <nPedRegEvento>1</nPedRegEvento>.
+    const eventId = opts.legacyV100 ? `PRE${cleanChave}101101001` : `PRE${cleanChave}101101`;
+    const dhEvento = formatBrasiliaIso(
+      opts.overrideDhEventoMs ? new Date(opts.overrideDhEventoMs) : new Date(Date.now() - 180 * 1000)
+    );
+    const versaoAttr = opts.legacyV100 ? '1.00' : '1.01';
+    const nPedRegTag = opts.legacyV100 ? '<nPedRegEvento>1</nPedRegEvento>' : '';
 
-  const signedEventXml = signXmlEnveloped(
-    rawEventXml,
-    'infPedReg',
-    'pedRegEvento',
-    parsedCert.privateKeyPem,
-    parsedCert.certPem
-  );
+    const rawEventXml =
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<pedRegEvento xmlns="http://www.sped.fazenda.gov.br/nfse" versao="${versaoAttr}">` +
+      `<infPedReg Id="${eventId}">` +
+      `<tpAmb>${env === 'PRODUCAO' ? '1' : '2'}</tpAmb>` +
+      `<verAplic>TributoFlow_1.2</verAplic>` +
+      `<dhEvento>${dhEvento}</dhEvento>` +
+      `<CNPJAutor>${cnpjAutor}</CNPJAutor>` +
+      `<chNFSe>${cleanChave}</chNFSe>` +
+      `${nPedRegTag}` +
+      `<e101101>` +
+      `<xDesc>Cancelamento de NFS-e</xDesc>` +
+      `<cMotivo>${cMotivo}</cMotivo>` +
+      `<xMotivo>${xMotivo}</xMotivo>` +
+      `</e101101>` +
+      `</infPedReg>` +
+      `</pedRegEvento>`;
 
-  const pedidoRegistroEventoXmlGZipB64 = zlib
-    .gzipSync(Buffer.from(signedEventXml, 'utf8'), { level: 9 })
-    .toString('base64');
+    const signedEventXml = signXmlEnveloped(
+      rawEventXml,
+      'infPedReg',
+      'pedRegEvento',
+      parsedCert.privateKeyPem,
+      parsedCert.certPem
+    );
 
-  const response = await mtlsRequest({
-    hostname: hostCfg.sefin,
-    path: endpointPath,
-    method: 'POST',
-    certPem: parsedCert.certPem,
-    privateKeyPem: parsedCert.privateKeyPem,
-    caCertsPem: parsedCert.caCertsPem,
-    rootCertsPem: parsedCert.rootCertsPem,
-    rawPfxBuffer: parsedCert.rawPfxBuffer,
-    passphrase: parsedCert.passphrase,
-    body: JSON.stringify({ pedidoRegistroEventoXmlGZipB64 }),
-    preAuthPath: '/SefinNacional/nfse/00000000000000000000000000000000000000000000000000',
-  });
+    const pedidoRegistroEventoXmlGZipB64 = zlib
+      .gzipSync(Buffer.from(signedEventXml, 'utf8'), { level: 9 })
+      .toString('base64');
 
-  const rawResponse = response.bodyBuffer.toString('utf8');
-  let parsedJson: any = null;
-  try {
-    parsedJson = JSON.parse(rawResponse);
-  } catch {
-    // ignore
+    const response = await mtlsRequest({
+      hostname: hostCfg.sefin,
+      path: endpointPath,
+      method: 'POST',
+      certPem: parsedCert.certPem,
+      privateKeyPem: parsedCert.privateKeyPem,
+      caCertsPem: parsedCert.caCertsPem,
+      rootCertsPem: parsedCert.rootCertsPem,
+      rawPfxBuffer: parsedCert.rawPfxBuffer,
+      passphrase: parsedCert.passphrase,
+      body: JSON.stringify({ pedidoRegistroEventoXmlGZipB64 }),
+      preAuthPath: '/SefinNacional/nfse/00000000000000000000000000000000000000000000000000',
+    });
+
+    const rawResponse = response.bodyBuffer.toString('utf8');
+    let parsedJson: any = null;
+    try {
+      parsedJson = JSON.parse(rawResponse);
+    } catch {
+      // ignore
+    }
+    const errors = parseSefinErrors(parsedJson);
+    return { eventId, signedEventXml, response, rawResponse, parsedJson, errors };
+  };
+
+  let opts: { legacyV100?: boolean; overrideDhEventoMs?: number } = { legacyV100: false };
+  let attempt = await sendCancelAttempt(opts);
+
+  for (let retry = 0; retry < 2 && attempt.errors.length > 0; retry++) {
+    const errTxt = attempt.errors.map(e => `${e.codigo} ${e.descricao} ${e.complemento || ''}`).join(' | ');
+    if (!opts.legacyV100 && /nPedRegEvento|1\.00/i.test(errTxt)) {
+      opts = { ...opts, legacyV100: true };
+      attempt = await sendCancelAttempt(opts);
+    } else if (/E0008|posterior [àa] data do seu processamento|dhEvento/i.test(errTxt)) {
+      const serverTs = Date.parse(String(attempt.parsedJson?.dataHoraProcessamento || ''));
+      const baseMs = Number.isFinite(serverTs) ? serverTs : Date.now();
+      opts = { ...opts, overrideDhEventoMs: baseMs - 120 * 1000 };
+      attempt = await sendCancelAttempt(opts);
+    } else {
+      break;
+    }
   }
 
-  const errors = parseSefinErrors(parsedJson);
+  const { eventId, signedEventXml, response, rawResponse, parsedJson, errors } = attempt;
   const eventoXml = tryGunzipBase64(parsedJson?.eventoXmlGZipB64 || parsedJson?.EventoXmlGZipB64);
   const alreadyCancelled = errors.some(e =>
     /j[aá].*cancelad|evento.*j[aá].*registrad/i.test(`${e.descricao || ''} ${e.complemento || ''}`)
@@ -1496,7 +1547,10 @@ export async function cancelNfseOnSefin(params: {
       ? alreadyCancelled
         ? `NFS-e já constava como cancelada na Sefin Nacional (${env}) — status sincronizado!`
         : `Evento de cancelamento (101101) registrado na Sefin Nacional (${env})!`
-      : `Falha ao cancelar na Sefin Nacional: ${errors.map(e => `[${e.codigo}] ${e.descricao}`).join(' | ') || rawResponse.slice(0, 200)}`,
+      : `Falha ao cancelar na Sefin Nacional: ${
+          errors.map(e => `[${e.codigo}] ${e.descricao}${e.complemento ? ` (${e.complemento})` : ''}`).join(' | ') ||
+          rawResponse.slice(0, 300)
+        }`,
   };
 }
 

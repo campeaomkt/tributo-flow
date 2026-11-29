@@ -88,6 +88,9 @@ export interface NfeInput {
   grossAmount: number;
   paymentMethod?: 'PIX' | 'CARTAO_CREDITO' | 'BOLETO';
   isInternational?: boolean;
+  isSimulated?: boolean;
+  saleId?: string;
+  invoiceId?: string;
   originalCurrency?: string;
   originalAmount?: number;
   customer: {
@@ -759,6 +762,16 @@ export async function transmitNfeToSefaz(
   pfxBase64?: string,
   certPassword?: string
 ): Promise<NfeTransmitResult> {
+  const isSimulatedNote =
+    Boolean(input.isSimulated) ||
+    String(input.saleId || '').startsWith('sale_sim_') ||
+    String(input.invoiceId || '').startsWith('inv_sim_');
+  if (isSimulatedNote && input.environment === 'PRODUCAO') {
+    throw new Error(
+      'Bloqueio de segurança: notas simuladas pelo aplicativo JAMAIS podem ser emitidas em Produção Oficial. Altere para Homologação para testar.'
+    );
+  }
+
   const creds = resolveCertCredentials(pfxBase64, certPassword);
   const parsedCert = parsePfxCertificate(creds.pfxBase64, creds.certPassword);
   if (parsedCert.isExpired) {
